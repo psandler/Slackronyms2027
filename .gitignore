@@ -15,7 +15,8 @@ coverage/
 *.tsbuildinfo
 
 # Editors and OS clutter
-.vscode/
+.vscode/*
+!.vscode/launch.json
 .idea/
 .DS_Store
 Thumbs.db
