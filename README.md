@@ -34,4 +34,4 @@ npm test
 
 ## Credits
 
-The bots' word list (`src/game/data/words.json`) is the [EFF large wordlist](https://www.eff.org/deeplinks/2016/07/new-wordlists-random-passphrases) from the Electronic Frontier Foundation.
+The bots' word list (`src/game/data/words.json`) is the [EFF large wordlist](https://www.eff.org/deeplinks/2016/07/new-wordlists-random-passphrases) by the Electronic Frontier Foundation, used under the [Creative Commons Attribution 4.0 International License (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/), per [EFF's copyright policy](https://www.eff.org/copyright). The original file has a dice-roll number on each line; here it's reduced to a plain JSON array of the words, with no other changes.
