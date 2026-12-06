@@ -1,0 +1,357 @@
+import { randomUUID } from 'node:crypto';
+import { botName } from './botNames.js';
+import type { BallotEntry, GameEvent, PlayerView, Standing } from './events.js';
+import { checkAnswer, generateLetters } from './letters.js';
+import { shuffle, type Random } from './random.js';
+import type { Cancel, Scheduler } from './scheduler.js';
+import { scoreRound } from './scoring.js';
+import { answerTimeMs, defaultSettings, type GameSettings } from './settings.js';
+
+export type Phase = 'lobby' | 'answering' | 'voting' | 'intermission' | 'finished' | 'cancelled';
+
+export type Result = { ok: true } | { ok: false; error: string };
+
+export interface Player extends PlayerView {
+  score: number;
+}
+
+export interface GameDeps {
+  scheduler: Scheduler;
+  random: Random;
+  settings?: GameSettings;
+  id?: string;
+  /** Called if an event listener throws; defaults to console.error. */
+  onListenerError?: (error: unknown, event: GameEvent) => void;
+}
+
+interface SubmittedAnswer {
+  text: string;
+  submittedAt: number;
+}
+
+interface BallotLine extends BallotEntry {
+  authorId: string;
+}
+
+interface RoundState {
+  number: number;
+  letters: string[];
+  answers: Map<string, SubmittedAnswer>;
+  ballot: BallotLine[];
+  /** voterId -> ballot entry id */
+  votes: Map<string, string>;
+}
+
+const OK: Result = { ok: true };
+const fail = (error: string): Result => ({ ok: false, error });
+
+/**
+ * One game, from lobby to final scores. Pure game logic: no Slack.
+ * Commands return a Result; everything that happens is announced as a GameEvent.
+ */
+export class Game {
+  readonly id: string;
+  readonly settings: GameSettings;
+
+  private _phase: Phase = 'lobby';
+  private readonly players = new Map<string, Player>();
+  private round: RoundState | null = null;
+  private botsAdded = 0;
+  private cancelTimer: Cancel | null = null;
+  private readonly listeners = new Set<(event: GameEvent) => void>();
+
+  constructor(
+    readonly channelId: string,
+    readonly hostId: string,
+    private readonly deps: GameDeps,
+  ) {
+    this.id = deps.id ?? randomUUID();
+    this.settings = deps.settings ?? defaultSettings;
+  }
+
+  // ---- Queries ----
+
+  get phase(): Phase {
+    return this._phase;
+  }
+
+  get isActive(): boolean {
+    return this._phase !== 'finished' && this._phase !== 'cancelled';
+  }
+
+  get totalRounds(): number {
+    return this.settings.letterSequence.length;
+  }
+
+  get roundNumber(): number {
+    return this.round?.number ?? 0;
+  }
+
+  getPlayers(): Player[] {
+    return [...this.players.values()].map((p) => ({ ...p }));
+  }
+
+  getPlayer(id: string): Player | undefined {
+    const p = this.players.get(id);
+    return p && { ...p };
+  }
+
+  standings(): Standing[] {
+    return this.getPlayers().sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+  }
+
+  /** The ballot id of this player's own answer in the current vote, if any. */
+  ownBallotId(playerId: string): string | undefined {
+    return this.round?.ballot.find((line) => line.authorId === playerId)?.id;
+  }
+
+  /** The current round's letters, or [] before the first round. */
+  currentLetters(): string[] {
+    return [...(this.round?.letters ?? [])];
+  }
+
+  /** This player's accepted answer in the current answering phase, if any. */
+  currentAnswer(playerId: string): string | undefined {
+    return this._phase === 'answering' ? this.round?.answers.get(playerId)?.text : undefined;
+  }
+
+  subscribe(listener: (event: GameEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  // ---- Lobby commands ----
+
+  join(playerId: string, name: string): Result {
+    if (this._phase !== 'lobby') return fail('The game has already started.');
+    if (this.players.has(playerId)) return fail("You're already in this game.");
+    if (this.isFull()) return fail(`The game is full (${this.settings.maxPlayers} players).`);
+    this.players.set(playerId, { id: playerId, name, isBot: false, score: 0 });
+    this.emitLobby();
+    return OK;
+  }
+
+  leave(playerId: string): Result {
+    if (this._phase !== 'lobby') return fail("You can't leave once the game has started.");
+    if (!this.players.delete(playerId)) return fail("You're not in this game.");
+    this.emitLobby();
+    return OK;
+  }
+
+  addBot(requesterId: string): Result {
+    if (requesterId !== this.hostId) return fail('Only the host can add bots.');
+    if (this._phase !== 'lobby') return fail('Bots can only be added before the game starts.');
+    if (this.isFull()) return fail(`The game is full (${this.settings.maxPlayers} players).`);
+    const id = `bot-${this.botsAdded + 1}`;
+    this.players.set(id, { id, name: botName(this.botsAdded), isBot: true, score: 0 });
+    this.botsAdded++;
+    this.emitLobby();
+    return OK;
+  }
+
+  start(requesterId: string): Result {
+    if (requesterId !== this.hostId) return fail('Only the host can start the game.');
+    if (this._phase !== 'lobby') return fail('The game has already started.');
+    const { minPlayers } = this.settings;
+    if (this.players.size < minPlayers) {
+      return fail(`You need at least ${minPlayers} players to start (there are ${this.players.size}).`);
+    }
+    this.emit({ type: 'gameStarted', players: this.playerViews(), totalRounds: this.totalRounds });
+    this.startRound();
+    return OK;
+  }
+
+  /** Host-only stop, at any point before the game ends. */
+  cancel(requesterId: string): Result {
+    if (requesterId !== this.hostId) return fail('Only the host can stop the game.');
+    if (!this.isActive) return fail('The game is already over.');
+    this.clearTimer();
+    this._phase = 'cancelled';
+    this.emit({ type: 'gameCancelled', byPlayerId: requesterId });
+    return OK;
+  }
+
+  // ---- Round commands ----
+
+  submitAnswer(playerId: string, text: string): Result {
+    const round = this.round;
+    if (this._phase !== 'answering' || !round) return fail('Answers are closed right now.');
+    if (!this.players.has(playerId)) return fail("You're not in this game.");
+
+    const check = checkAnswer(round.letters, text, this.settings.maxAnswerLength);
+    if (!check.ok) return check;
+
+    const replaced = round.answers.has(playerId);
+    round.answers.set(playerId, { text: check.text, submittedAt: this.deps.scheduler.now() });
+    this.emit({
+      type: 'answerAccepted',
+      round: round.number,
+      playerId,
+      replaced,
+      answeredIds: [...round.answers.keys()],
+    });
+
+    if (round.answers.size === this.players.size) this.endAnswering();
+    return OK;
+  }
+
+  vote(voterId: string, ballotId: string): Result {
+    const round = this.round;
+    if (this._phase !== 'voting' || !round) return fail('Voting is closed right now.');
+    if (!this.players.has(voterId)) return fail("You're not in this game.");
+    const line = round.ballot.find((l) => l.id === ballotId);
+    if (!line) return fail("That answer isn't on the ballot.");
+    if (line.authorId === voterId) return fail("You can't vote for your own answer.");
+
+    const changed = round.votes.has(voterId);
+    round.votes.set(voterId, ballotId);
+    this.emit({ type: 'voteAccepted', round: round.number, voterId, changed, votedIds: [...round.votes.keys()] });
+
+    this.closeVotingIfEveryoneVoted();
+    return OK;
+  }
+
+  // ---- Phase transitions ----
+
+  private startRound(): void {
+    const number = (this.round?.number ?? 0) + 1;
+    const letterCount = this.settings.letterSequence[number - 1] ?? 3;
+    const letters = generateLetters(letterCount, this.settings.letterPool, this.deps.random);
+    this.round = { number, letters, answers: new Map(), ballot: [], votes: new Map() };
+    this._phase = 'answering';
+
+    const duration = answerTimeMs(this.settings, letterCount);
+    this.setTimer(duration, () => this.endAnswering());
+    this.emit({
+      type: 'roundStarted',
+      round: number,
+      totalRounds: this.totalRounds,
+      letters,
+      endsAt: this.deps.scheduler.now() + duration,
+    });
+  }
+
+  private endAnswering(): void {
+    const round = this.round;
+    if (this._phase !== 'answering' || !round) return;
+    this.clearTimer();
+
+    if (round.answers.size === 0) {
+      this._phase = 'intermission';
+      this.emit({ type: 'roundSkipped', round: round.number, letters: round.letters });
+      this.afterRound();
+      return;
+    }
+
+    round.ballot = shuffle(this.deps.random, [...round.answers]).map(([authorId, a], i) => ({
+      id: `r${round.number}-${i + 1}`,
+      authorId,
+      text: a.text,
+    }));
+    this._phase = 'voting';
+    this.setTimer(this.settings.voteMs, () => this.endVoting());
+    this.emit({
+      type: 'votingStarted',
+      round: round.number,
+      letters: round.letters,
+      ballot: round.ballot.map(({ id, text }) => ({ id, text })),
+      endsAt: this.deps.scheduler.now() + this.settings.voteMs,
+    });
+    this.closeVotingIfEveryoneVoted();
+  }
+
+  private closeVotingIfEveryoneVoted(): void {
+    const round = this.round;
+    if (this._phase !== 'voting' || !round) return;
+    const eligible = [...this.players.keys()].filter((id) => round.ballot.some((l) => l.authorId !== id));
+    if (eligible.every((id) => round.votes.has(id))) this.endVoting();
+  }
+
+  private endVoting(): void {
+    const round = this.round;
+    if (this._phase !== 'voting' || !round) return;
+    this.clearTimer();
+
+    const authorOf = new Map(round.ballot.map((l) => [l.id, l.authorId]));
+    const votes = new Map<string, string>();
+    for (const [voterId, ballotId] of round.votes) {
+      const authorId = authorOf.get(ballotId);
+      if (authorId) votes.set(voterId, authorId);
+    }
+
+    const score = scoreRound({
+      letterCount: round.letters.length,
+      answers: [...round.answers].map(([authorId, a]) => ({ authorId, ...a })),
+      votes,
+      speedBonus: this.settings.speedBonus,
+      votedForWinnerBonus: this.settings.votedForWinnerBonus,
+    });
+    for (const [playerId, points] of score.pointsByPlayer) {
+      const player = this.players.get(playerId);
+      if (player) player.score += points;
+    }
+
+    this._phase = 'intermission';
+    this.emit({
+      type: 'roundResults',
+      round: round.number,
+      totalRounds: this.totalRounds,
+      letters: round.letters,
+      score,
+      standings: this.standings(),
+    });
+    this.afterRound();
+  }
+
+  private afterRound(): void {
+    if (this.roundNumber >= this.totalRounds) {
+      this.finish();
+      return;
+    }
+    this.setTimer(this.settings.interRoundPauseMs, () => {
+      if (this._phase === 'intermission') this.startRound();
+    });
+  }
+
+  private finish(): void {
+    this.clearTimer();
+    this._phase = 'finished';
+    const standings = this.standings();
+    const top = standings[0]?.score ?? 0;
+    this.emit({ type: 'gameOver', standings, winnerIds: standings.filter((s) => s.score === top).map((s) => s.id) });
+  }
+
+  // ---- Helpers ----
+
+  private isFull(): boolean {
+    return this.players.size >= this.settings.maxPlayers;
+  }
+
+  private playerViews(): PlayerView[] {
+    return [...this.players.values()].map(({ id, name, isBot }) => ({ id, name, isBot }));
+  }
+
+  private emitLobby(): void {
+    this.emit({ type: 'lobbyUpdated', players: this.playerViews() });
+  }
+
+  private setTimer(delayMs: number, task: () => void): void {
+    this.clearTimer();
+    this.cancelTimer = this.deps.scheduler.schedule(delayMs, task);
+  }
+
+  private clearTimer(): void {
+    this.cancelTimer?.();
+    this.cancelTimer = null;
+  }
+
+  private emit(event: GameEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        (this.deps.onListenerError ?? ((e) => console.error('Game event listener failed', e)))(error, event);
+      }
+    }
+  }
+}
