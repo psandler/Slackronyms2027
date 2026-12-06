@@ -4,6 +4,16 @@ export interface PlayerView {
   id: string;
   name: string;
   isBot: boolean;
+  /** Bots only: the persona the bot plays (see personas.ts). */
+  personaId?: string;
+}
+
+/** A comment a player left with their vote, shown with the results. Bots explain their picks. */
+export interface VoteComment {
+  voterId: string;
+  /** Author of the answer the comment is about. */
+  authorId: string;
+  text: string;
 }
 
 export interface Standing extends PlayerView {
@@ -25,7 +35,7 @@ export type GameEvent =
   | { type: 'roundSkipped'; round: number; letters: string[] }
   | { type: 'votingStarted'; round: number; letters: string[]; ballot: BallotEntry[]; endsAt: number }
   | { type: 'voteAccepted'; round: number; voterId: string; changed: boolean; votedIds: string[] }
-  | { type: 'roundResults'; round: number; totalRounds: number; letters: string[]; score: RoundScore; standings: Standing[] }
+  | { type: 'roundResults'; round: number; totalRounds: number; letters: string[]; score: RoundScore; standings: Standing[]; comments: VoteComment[] }
   | { type: 'gameOver'; standings: Standing[]; winnerIds: string[] }
   | { type: 'gameCancelled'; byPlayerId: string };
 

@@ -1,5 +1,6 @@
-import type { BallotEntry, GameEvent } from '../game/events.js';
+import type { BallotEntry, EventOf, GameEvent } from '../game/events.js';
 import type { Game } from '../game/game.js';
+import { findPersona, personaDisplayName } from '../game/personas.js';
 import type { Cancel, Scheduler } from '../game/scheduler.js';
 import {
   ballotMessage,
@@ -9,6 +10,7 @@ import {
   resultsMessage,
   roundMessage,
   skippedMessage,
+  voteCommentText,
   type Rendered,
 } from './blocks.js';
 import { SerialQueue, type Logger, type SlackApi } from './slackApi.js';
@@ -112,6 +114,7 @@ export class GameMessages {
         minPlayers: game.settings.minPlayers,
         maxPlayers: game.settings.maxPlayers,
         state: this.lobbyState,
+        availableBots: game.availablePersonas().map((p) => ({ id: p.id, label: `${personaDisplayName(p)}: ${p.label}` })),
       }),
     );
     this.unsubscribe = game.subscribe((event) => this.onEvent(event));
@@ -223,9 +226,7 @@ export class GameMessages {
 
       case 'roundResults':
         this.closeVote();
-        this.post(
-          resultsMessage(event.round, event.totalRounds, event.letters, event.score, event.standings, (id) => this.nameOf(id)),
-        );
+        this.postResults(event);
         break;
 
       case 'gameOver':
@@ -273,6 +274,56 @@ export class GameMessages {
     this.queue.enqueue(() => this.deps.api.chat.postMessage({ channel: this.game.channelId, ...message }));
   }
 
+  /** Posts the results, then each vote comment as a thread reply from the bot that wrote it. */
+  private postResults(event: EventOf<'roundResults'>): void {
+    const message = resultsMessage(
+      event.round,
+      event.totalRounds,
+      event.letters,
+      event.score,
+      event.standings,
+      (id) => this.nameOf(id),
+      event.comments.length,
+    );
+    const answerText = new Map(event.score.answers.map((a) => [a.authorId, a.text]));
+    this.queue.enqueue(async () => {
+      const { ts } = await this.deps.api.chat.postMessage({ channel: this.game.channelId, ...message });
+      if (!ts) return;
+      for (const comment of event.comments) {
+        try {
+          await this.postComment(ts, comment.voterId, answerText.get(comment.authorId) ?? '', comment.text);
+        } catch (error) {
+          this.deps.logger.error('Could not post a vote comment', error);
+        }
+      }
+    });
+  }
+
+  /** Slack refuses a custom name and icon without the chat:write.customize scope; after the first refusal, post plainly. */
+  private canCustomize = true;
+
+  private async postComment(threadTs: string, voterId: string, answerText: string, comment: string): Promise<void> {
+    const player = this.game.getPlayer(voterId);
+    const persona = player?.personaId ? findPersona(player.personaId) : undefined;
+    const name = player?.name ?? voterId;
+    const base = { channel: this.game.channelId, thread_ts: threadTs };
+    if (this.canCustomize) {
+      try {
+        await this.deps.api.chat.postMessage({
+          ...base,
+          text: voteCommentText(answerText, comment, null),
+          username: persona?.name ?? name,
+          icon_emoji: persona?.iconEmoji ?? ':robot_face:',
+        });
+        return;
+      } catch (error) {
+        if (!isScopeError(error)) throw error;
+        this.canCustomize = false;
+      }
+    }
+    await this.deps.api.chat.postMessage({ ...base, text: voteCommentText(answerText, comment, name) });
+  }
+
   private nameOf(playerId: string): string {
     return this.game.getPlayer(playerId)?.name ?? playerId;
   }
@@ -295,4 +346,9 @@ export class GameMessages {
     for (const cancel of this.ticks) cancel();
     this.ticks = [];
   }
+}
+
+function isScopeError(error: unknown): boolean {
+  const code = (error as { data?: { error?: string } } | undefined)?.data?.error;
+  return code === 'missing_scope' || code === 'not_allowed_token_type';
 }

@@ -7,7 +7,12 @@ export interface PostedMessage {
   ts: string;
   text: string;
   blocks: Block[];
+  thread_ts?: string;
+  username?: string;
+  icon_emoji?: string;
 }
+
+type PostArgs = Parameters<SlackApi['chat']['postMessage']>[0];
 
 /** A fake Slack Web API that records what the app posts and updates. */
 export function createFakeSlack() {
@@ -18,9 +23,9 @@ export function createFakeSlack() {
 
   const api = {
     chat: {
-      postMessage: vi.fn(async (args: { channel: string; text: string; blocks: Block[] }) => {
+      postMessage: vi.fn(async (args: PostArgs) => {
         const ts = `ts${++counter}`;
-        posted.push({ ...args, ts });
+        posted.push({ ...args, blocks: args.blocks ?? [], ts });
         return { ts };
       }),
       update: vi.fn(async (args: PostedMessage) => {

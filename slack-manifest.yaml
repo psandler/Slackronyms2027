@@ -20,6 +20,7 @@ oauth_config:
       - commands          # the /acro command
       - chat:write        # post and update game messages
       - chat:write.public # post in public channels without being invited first
+      - chat:write.customize # bot personas post their vote comments under their own name and icon
       - users:read        # show players' display names
 settings:
   interactivity:

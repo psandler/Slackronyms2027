@@ -42,11 +42,16 @@ export interface LobbyView {
   minPlayers: number;
   maxPlayers: number;
   state: 'open' | 'started' | 'cancelled';
+  /** Bots the host can still add. */
+  availableBots: readonly { id: string; label: string }[];
 }
+
+/** The bot picker's value for "pick one for me". */
+export const RANDOM_BOT = 'random';
 
 export function lobbyMessage(view: LobbyView): Rendered {
   const { players, minPlayers, maxPlayers } = view;
-  const seated = `*Players (${players.length}/${maxPlayers}):* ${nameList(players.map((p) => p.name))}`;
+  const seated = `*Players (${players.length}/${maxPlayers}):* ${nameList(players.map((p) => (p.isBot ? `${p.name} (bot)` : p.name)))}`;
   const intro = `🔤 *Slackronyms!* Hosted by ${escape(view.hostName)}.`;
 
   if (view.state === 'cancelled') {
@@ -67,7 +72,7 @@ export function lobbyMessage(view: LobbyView): Rendered {
         elements: [
           { type: 'button', action_id: ACTION.join, text: plain('Join'), value, style: 'primary' },
           { type: 'button', action_id: ACTION.leave, text: plain('Leave'), value },
-          { type: 'button', action_id: ACTION.addBot, text: plain('Add bot 🤖'), value },
+          ...(players.length < maxPlayers && view.availableBots.length > 0 ? [botPicker(view)] : []),
           { type: 'button', action_id: ACTION.start, text: plain('Start'), value },
           { type: 'button', action_id: ACTION.cancel, text: plain('Cancel'), value, style: 'danger' },
         ],
@@ -78,6 +83,16 @@ export function lobbyMessage(view: LobbyView): Rendered {
           : 'Ready when the host is. Only the host can add bots, start or cancel.',
       ),
     ],
+  };
+}
+
+function botPicker(view: LobbyView) {
+  const option = (text: string, id: string) => ({ text: plain(text), value: encodeValue(view.gameId, id) });
+  return {
+    type: 'static_select' as const,
+    action_id: ACTION.addBot,
+    placeholder: plain('Add a bot 🤖'),
+    options: [option('🎲 Surprise me', RANDOM_BOT), ...view.availableBots.map((b) => option(b.label, b.id))],
   };
 }
 
@@ -167,6 +182,7 @@ export function resultsMessage(
   score: RoundScore,
   standings: readonly Standing[],
   nameOf: (id: string) => string,
+  commentCount = 0,
 ): Rendered {
   const lines = score.answers.map((a) => {
     const marks = `${a.isWinner ? '🏆 ' : ''}${a.isFastest ? '⚡ ' : ''}`;
@@ -184,6 +200,7 @@ export function resultsMessage(
   const voterBonusNames = [...score.voterBonuses.entries()].filter(([, pts]) => pts > 0).map(([id]) => nameOf(id));
   if (voterBonusNames.length) blocks.push(context(`+1 for voting for the winner: ${nameList(voterBonusNames)}`));
   if (score.winnerIds.length === 0) blocks.push(context('Nobody got a vote this round.'));
+  if (commentCount > 0) blocks.push(context(`💬 ${plural(commentCount, 'bot')} explained ${commentCount === 1 ? 'its vote' : 'their votes'} in the thread.`));
 
   blocks.push({ type: 'divider' });
   blocks.push(section(`*Scores after round ${round} of ${totalRounds}*\n${standingsText(standings)}`));
@@ -261,8 +278,17 @@ export function answerModal(input: AnswerModalInput): ModalView {
 
 export const HELP_TEXT = [
   '*Slackronyms* is an acronym game.',
-  '• `/acro start` opens a game in this channel. You are the host: you can add bots, start or cancel.',
+  '• `/acro start` opens a game in this channel. You are the host: you can add bots (each has its own comic persona), start or cancel.',
   '• `/acro stop` ends the game (host only).',
   'Each round shows a few letters. Submit a phrase whose words start with those letters, in order, then vote for your favorite (not your own).',
   'Points: +1 per vote, a bonus for the round winner, +2 for the fastest answer that got a vote, and +1 for voting for the winner. Answer but skip voting and your answer scores nothing.',
 ].join('\n');
+
+// ---- Vote comments ----
+
+/** A bot's vote comment, posted in the results thread. Names the bot in the text when Slack won't show it as the author. */
+export function voteCommentText(answerText: string, comment: string, voterName: string | null): string {
+  const who = voterName ? `*${escape(voterName)}* voted for` : 'Voted for';
+  return `${who} *“${escape(answerText)}”*
+${escape(comment)}`;
+}

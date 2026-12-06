@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BotDriver } from '../../src/game/bots.js';
+import { BotDriver, WordListBrain, type BotBrain } from '../../src/game/bots.js';
 import { Game } from '../../src/game/game.js';
 import { GameManager } from '../../src/game/manager.js';
 import { seededRandom } from '../../src/game/random.js';
@@ -8,10 +8,12 @@ import { ACTION, ANSWER_VIEW, encodeValue } from '../../src/slack/ids.js';
 import { FakeScheduler } from '../helpers/fakeScheduler.js';
 import { buttonIds, contains, createFakeSlack } from '../helpers/fakeSlack.js';
 
+
+
 const HOST = 'U_HOST';
 const CHANNEL = 'C_GAME';
 
-function setup() {
+function setup(brain?: BotBrain) {
   const slack = createFakeSlack();
   const scheduler = new FakeScheduler();
   const errors: unknown[][] = [];
@@ -25,7 +27,7 @@ function setup() {
         throw e;
       },
     });
-    new BotDriver(game, { scheduler, random: seededRandom(8) });
+    new BotDriver(game, { scheduler, random: seededRandom(8), ...(brain ? { brain } : {}) });
     return game;
   });
   const controller = new SlackController({
@@ -112,7 +114,33 @@ describe('SlackController: lobby buttons', () => {
     expect(await t.click(ACTION.addBot, HOST)).toBeNull();
     await t.settle();
     const lobby = t.slack.current('ts1');
-    expect(contains(lobby, 'Players (2/8):* Display U_ALICE, 🤖')).toBe(true);
+    expect(contains(lobby, 'Players (2/8):* Display U_ALICE, ')).toBe(true);
+    expect(contains(lobby, ' (bot)')).toBe(true);
+  });
+
+  it('offers a bot picker with every persona not yet seated, and adds the one picked', async () => {
+    const t = setup();
+    await t.start();
+    await t.settle();
+    const options = () => JSON.stringify(t.slack.current('ts1').blocks);
+    expect(options()).toContain('🎲 Surprise me');
+    expect(options()).toContain('🍝 Chef Gusto: food critic');
+
+    expect(await t.click(ACTION.addBot, HOST, 'foodie')).toBeNull();
+    await t.settle();
+    expect(contains(t.slack.current('ts1'), 'Players (1/8):* 🍝 Chef Gusto (bot)')).toBe(true);
+    expect(options()).not.toContain('Chef Gusto: food critic');
+    expect(await t.click(ACTION.addBot, HOST, 'foodie')).toBe('Chef Gusto is already playing.');
+    expect(await t.click(ACTION.addBot, HOST, 'random')).toBeNull();
+    expect(t.game().getPlayers().filter((p) => p.isBot)).toHaveLength(2);
+  });
+
+  it('hides the bot picker once the game is full', async () => {
+    const t = setup();
+    await t.start();
+    for (let i = 0; i < 8; i++) await t.click(ACTION.addBot, HOST);
+    await t.settle();
+    expect(buttonIds(t.slack.current('ts1'))).toEqual([ACTION.join, ACTION.leave, ACTION.start, ACTION.cancel]);
   });
 
   it('replies privately with the engine error', async () => {
@@ -233,6 +261,47 @@ describe('SlackController: playing a game', () => {
     expect(contains(over, 'Game over!')).toBe(true);
     expect(contains(over, 'Final scores')).toBe(true);
     expect(t.slack.posted.filter((p) => contains(p, 'results:'))).toHaveLength(3);
+    expect(t.errors).toEqual([]);
+  });
+
+  /** Word-list bots that leave a comment with every vote. */
+  const commenting = (): BotBrain => {
+    const words = new WordListBrain(seededRandom(3));
+    return { answer: (r) => words.answer(r), vote: (r) => ({ ...words.vote(r), comment: `${r.persona?.name ?? 'Bot'} approves!` }) };
+  };
+
+  async function personaRound(t: ReturnType<typeof setup>) {
+    await t.start();
+    for (const persona of ['granny', 'sports', 'drama']) await t.click(ACTION.addBot, HOST, persona);
+    await t.click(ACTION.start, HOST);
+    t.scheduler.advance(30_000); // bots answer, then vote
+    await t.settle();
+  }
+
+  it('posts bot vote comments in the results thread, as the persona', async () => {
+    const t = setup(commenting());
+    await personaRound(t);
+    const results = t.slack.find('Round 1 results');
+    expect(contains(results, '3 bots explained their votes in the thread.')).toBe(true);
+    const replies = t.slack.posted.filter((p) => p.thread_ts === results.ts);
+    expect(replies).toHaveLength(3);
+    const granny = replies.find((r) => r.username === 'Granny Byte')!;
+    expect(granny.icon_emoji).toBe(':yarn:');
+    expect(granny.text).toMatch(/^Voted for \*“.+”\*\nGranny Byte approves!$/);
+  });
+
+  it('falls back to plain comments when Slack refuses a custom name', async () => {
+    const t = setup(commenting());
+    const post = t.slack.api.chat.postMessage.getMockImplementation()!;
+    t.slack.api.chat.postMessage.mockImplementation(async (args) => {
+      if (args.username) throw Object.assign(new Error('missing_scope'), { data: { error: 'missing_scope' } });
+      return post(args);
+    });
+    await personaRound(t);
+    const replies = t.slack.posted.filter((p) => p.thread_ts !== undefined);
+    expect(replies).toHaveLength(3);
+    expect(replies.some((r) => /^\*🧶 Granny Byte\* voted for \*“/.test(r.text))).toBe(true);
+    expect(t.slack.api.chat.postMessage.mock.calls.filter(([a]) => a.username)).toHaveLength(1); // only tried once
     expect(t.errors).toEqual([]);
   });
 

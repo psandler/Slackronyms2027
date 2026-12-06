@@ -6,7 +6,15 @@ import type { Block, ModalView } from './blocks.js';
  */
 export interface SlackApi {
   chat: {
-    postMessage(args: { channel: string; text: string; blocks: Block[] }): Promise<{ ts?: string }>;
+    postMessage(args: {
+      channel: string;
+      text: string;
+      blocks?: Block[];
+      thread_ts?: string;
+      /** Posting under another name and icon needs the chat:write.customize scope. */
+      username?: string;
+      icon_emoji?: string;
+    }): Promise<{ ts?: string }>;
     update(args: { channel: string; ts: string; text: string; blocks: Block[] }): Promise<unknown>;
     postEphemeral(args: { channel: string; user: string; text: string }): Promise<unknown>;
   };

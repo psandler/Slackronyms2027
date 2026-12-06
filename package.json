@@ -12,7 +12,10 @@
     "start": "tsx --env-file-if-exists=.env src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "bench:llm": "tsx scripts/llm-bench.ts",
+    "llm:prompts": "tsx scripts/llm-prompts.ts",
+    "llm:game": "tsx scripts/llm-game.ts"
   },
   "dependencies": {
     "@slack/bolt": "^5.2.0"

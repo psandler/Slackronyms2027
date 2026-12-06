@@ -39,7 +39,7 @@ It's a hobby prototype:
 - **The lobby message updates in place.** It shows the seated players and these buttons:
   - **Join:** anyone can click it. It's refused if the game is full or you're already seated.
   - **Leave:** you leave the lobby. It only works before the game starts.
-  - **Add bot:** host only. It adds 1 bot.
+  - **Add a bot:** host only. A menu lists every bot persona not yet seated (section 8), plus "Surprise me" for a random one. It's hidden once the game is full.
   - **Start:** host only. It only works once 3 or more players are seated.
   - **Cancel:** host only. It ends the lobby.
 - **The host stops a game** with `/acro stop`, during the lobby or mid-game. Nobody gets points, and a short message is posted.
@@ -85,6 +85,7 @@ Each round runs **Letters → Answering → Voting → Results**. The next round
 - One results message is posted. It lists every answer with its author, the number of votes, and the points earned, broken down by type.
 - **Results are ordered** by points, then by votes.
 - **The running scoreboard** is posted with the results, or included in the same message.
+- **Vote comments.** Bots explain their votes. Once the results are out, each comment is posted as a reply in the results message's thread, under the bot's persona name and emoji icon, naming the answer it voted for. The results message says how many bots commented. Comments are never shown during voting, so they can't sway anyone. (The engine accepts a comment from any voter, but only bots leave one for now.)
 
 ## 5. Timers
 
@@ -129,10 +130,29 @@ Worked example (4-letter round, every author voted):
 
 ## 8. Bots
 
-- **Bots are seated players** with generated names (for example "🤖 Botsy McBotface").
-- **Bots answer** at a random time 3–15 s into the answering phase. Each answer is built from random words that start with the required letters, taken from a word list kept in the repo (`src/game/data/words.json`). The list is the EFF large wordlist: 7,776 common words, which EFF screened for offensive words.
-- **Bots vote** at a random time 2–10 s into voting, for a random answer that isn't their own. A bot never triggers the non-voting penalty.
-- **Bots count toward early close.** Their short delays mean they never hold a round up for long.
+- **Bots are seated players.** Each plays a **persona**: a comic character with a name, an emoji and a style. There are 8, each seated at most once per game:
+
+  | Persona | Style |
+  |---|---|
+  | 🎩 Sir Pun-a-Lot | pun lover |
+  | 📎 Gary from Accounting | deadpan office worker |
+  | 👾 Chaos Gremlin | absurd and surreal |
+  | 🍝 Chef Gusto | food critic |
+  | 🎭 Lord Dramaticus | overdramatic actor |
+  | 🛸 Captain Tinfoil | conspiracy theorist |
+  | 🧶 Granny Byte | wholesome grandma |
+  | 📣 Play-by-Play Pete | sports commentator |
+
+  Personas are defined in `src/game/personas.ts`. Past the 8th bot (only possible if the player cap is raised), bots get plain names like "🤖 Gizmo".
+- **Bots are LLM bots when a local model is configured** (`LLM_BASE_URL` in `.env`, an OpenAI-compatible server such as LM Studio). Without one, they use the word list.
+  - **Answering ("best of 5").** The bot writes 5 drafts in its persona's style, with each word's first letter enforced, then picks its funniest. The prompt includes example answers and asks for a phrase that makes sense, like a headline or a tiny story.
+  - **Bot answers must use real-looking words.** Each word has to be lowercase after its first letter, with no hyphens and at most 13 letters, so a bot can't glue words together ("VIPsjumpingyarn puzzlesjoyfully"). Drafts that break the rule are dropped. Human answers aren't held to this rule yet (see section 10).
+  - **Voting.** Each bot sees the ballot in its own random order (so a model's lean toward the first entry evens out), picks the funniest in character, and gives a one-sentence reason (section 4.4).
+  - **Fallback.** If the model fails, returns something unusable or takes longer than 20 s, that bot uses the word list for that answer or vote. A game never stalls on the LLM.
+- **Word-list bots** build answers from random words that start with the required letters, from `src/game/data/words.json` (the EFF large wordlist: 7,776 common words, which EFF screened for offensive words), and vote for a random answer that isn't their own. They don't comment.
+- **Timing.** A bot starts thinking as soon as a phase begins. It answers at a random time 3–15 s into answering, and votes at a random time 2–10 s into voting, or as soon after that as its answer is ready.
+- **Bots always vote**, so a bot never triggers the non-voting penalty.
+- **Bots count toward early close.** Their short delays mean they rarely hold a round up for long.
 - **A game with only bots** runs on its own and closes each phase early, so it's a quick demo.
 
 ## 9. Slack interface and technical design
@@ -145,14 +165,14 @@ Worked example (4-letter round, every author voted):
 - **Players see a private confirmation when their vote is recorded,** naming the answer they voted for. The answer form shows the player's current answer, filled in, if they open it again.
 - **People who aren't seated can watch,** but they can't answer or vote.
 - **A failed action gets a private reply** visible only to that player (Slack calls these ephemeral messages). Shared game messages are updated in place where possible, instead of posting new ones.
-- **The game posts only in its own channel.** Threads are deferred.
+- **The game posts only in its own channel.** The only thread is the bots' vote comments under each results message; running a whole game in a thread is deferred.
 
 **Technical design:**
 
 - **Stack:** TypeScript on Node 22+, using `@slack/bolt` in Socket Mode.
-- **Code structure:** the rules engine (`src/game/`) is pure TypeScript with no Slack imports. It takes commands (join, submit, vote, tick) and returns the new state plus events. The Slack layer (`src/slack/`) turns Slack actions into commands and events into messages.
+- **Code structure:** the rules engine (`src/game/`) is pure TypeScript with no Slack imports. It takes commands (join, submit, vote, tick) and returns the new state plus events. The Slack layer (`src/slack/`) turns Slack actions into commands and events into messages. LLM bots live in `src/llm/` (no Slack imports either) and plug into the engine's `BotBrain` interface.
 - **Time and randomness are injected** (a clock, timers and a random number generator), so tests are deterministic.
-- **Configuration:** the Slack tokens come from `.env`, which is git-ignored. The Slack app is created from `slack-manifest.yaml`, as described in README.md. Bot scopes: `commands`, `chat:write`, `chat:write.public` (so the app can post in public channels without an invite) and `users:read` (for display names).
+- **Configuration:** the Slack tokens come from `.env`, which is git-ignored. The Slack app is created from `slack-manifest.yaml`, as described in README.md. Bot scopes: `commands`, `chat:write`, `chat:write.public` (so the app can post in public channels without an invite), `chat:write.customize` (so bot comments appear under the persona's name and icon; without it they're posted plainly, naming the bot) and `users:read` (for display names).
 - **Tests:**
   - Unit tests cover the rules engine (Vitest), including whole simulated games run on a fake clock.
   - Integration tests cover the Slack layer against a mocked Slack client.
@@ -168,6 +188,15 @@ Worked example (4-letter round, every author voted):
 - **Saving data across restarts:** stats and all-time leaderboards.
 - **A profanity filter.**
 - **Lobby timeout and automatic start.**
+- **The no-glued-words rule for human answers.** Bots already follow it (section 8): each word is lowercase after its first letter, with no hyphens and at most 13 letters. Applying it to people as-is would reject real words, so it needs exceptions first. Candidates:
+  - `Mc` or `Mac` followed by a capitalized name: McDonald's, MacArthur.
+  - A leading `O'` followed by a capitalized name: O'Brien.
+  - A small allow-list of brand spellings: iPhone, eBay, YouTube, PowerPoint.
+  - Acronyms in all capitals: NASA, VIPs.
+  - Real hyphenated words (self-aware, X-ray), possibly allowed if each part is short.
+  - Long real words (Underestimated, Mathematically) probably need a dictionary check rather than a length cap.
+
+  Until then, other players judge glued-together answers with their votes.
 
 ## 11. Open questions
 

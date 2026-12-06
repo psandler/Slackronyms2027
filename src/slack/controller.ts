@@ -1,7 +1,7 @@
 import type { Game, Result } from '../game/game.js';
 import type { GameManager } from '../game/manager.js';
 import type { Scheduler } from '../game/scheduler.js';
-import { answerModal, HELP_TEXT } from './blocks.js';
+import { answerModal, HELP_TEXT, RANDOM_BOT } from './blocks.js';
 import { GameMessages } from './gameMessages.js';
 import { ACTION, decodeValue } from './ids.js';
 import { NameDirectory, type Logger, type SlackApi } from './slackApi.js';
@@ -83,7 +83,7 @@ export class SlackController {
       case ACTION.leave:
         return errorOf(game.leave(userId));
       case ACTION.addBot:
-        return errorOf(game.addBot(userId));
+        return errorOf(arg && arg !== RANDOM_BOT ? game.addBot(userId, arg) : game.addBot(userId));
       case ACTION.start:
         return errorOf(game.start(userId));
       case ACTION.cancel:

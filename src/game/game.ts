@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { botName } from './botNames.js';
-import type { BallotEntry, GameEvent, PlayerView, Standing } from './events.js';
+import type { BallotEntry, GameEvent, PlayerView, Standing, VoteComment } from './events.js';
 import { checkAnswer, generateLetters } from './letters.js';
-import { shuffle, type Random } from './random.js';
+import { findPersona, PERSONAS, personaDisplayName, type Persona } from './personas.js';
+import { pick, shuffle, type Random } from './random.js';
 import type { Cancel, Scheduler } from './scheduler.js';
 import { scoreRound } from './scoring.js';
 import { answerTimeMs, defaultSettings, type GameSettings } from './settings.js';
@@ -40,6 +41,8 @@ interface RoundState {
   ballot: BallotLine[];
   /** voterId -> ballot entry id */
   votes: Map<string, string>;
+  /** voterId -> comment left with their current vote */
+  comments: Map<string, string>;
 }
 
 const OK: Result = { ok: true };
@@ -138,12 +141,34 @@ export class Game {
     return OK;
   }
 
-  addBot(requesterId: string): Result {
+  /** Personas not yet seated, in display order. */
+  availablePersonas(): Persona[] {
+    const used = new Set([...this.players.values()].map((p) => p.personaId));
+    return PERSONAS.filter((p) => !used.has(p.id));
+  }
+
+  /**
+   * Seats a bot. With a persona id, that persona plays (each persona at most once);
+   * without one, a random unseated persona does. Past the last persona, bots get plain names.
+   */
+  addBot(requesterId: string, personaId?: string): Result {
     if (requesterId !== this.hostId) return fail('Only the host can add bots.');
     if (this._phase !== 'lobby') return fail('Bots can only be added before the game starts.');
     if (this.isFull()) return fail(`The game is full (${this.settings.maxPlayers} players).`);
+
+    let persona: Persona | undefined;
+    if (personaId !== undefined) {
+      persona = findPersona(personaId);
+      if (!persona) return fail("There's no bot by that name.");
+      if (!this.availablePersonas().some((p) => p.id === personaId)) return fail(`${persona.name} is already playing.`);
+    } else {
+      const available = this.availablePersonas();
+      persona = available.length ? pick(this.deps.random, available) : undefined;
+    }
+
     const id = `bot-${this.botsAdded + 1}`;
-    this.players.set(id, { id, name: botName(this.botsAdded), isBot: true, score: 0 });
+    const name = persona ? personaDisplayName(persona) : botName(this.botsAdded);
+    this.players.set(id, { id, name, isBot: true, score: 0, ...(persona ? { personaId: persona.id } : {}) });
     this.botsAdded++;
     this.emitLobby();
     return OK;
@@ -195,7 +220,8 @@ export class Game {
     return OK;
   }
 
-  vote(voterId: string, ballotId: string): Result {
+  /** Records a vote. An optional comment (bots explain their pick) is shown with the results. */
+  vote(voterId: string, ballotId: string, comment?: string): Result {
     const round = this.round;
     if (this._phase !== 'voting' || !round) return fail('Voting is closed right now.');
     if (!this.players.has(voterId)) return fail("You're not in this game.");
@@ -205,6 +231,9 @@ export class Game {
 
     const changed = round.votes.has(voterId);
     round.votes.set(voterId, ballotId);
+    const trimmed = comment?.trim();
+    if (trimmed) round.comments.set(voterId, trimmed);
+    else round.comments.delete(voterId);
     this.emit({ type: 'voteAccepted', round: round.number, voterId, changed, votedIds: [...round.votes.keys()] });
 
     this.closeVotingIfEveryoneVoted();
@@ -217,7 +246,7 @@ export class Game {
     const number = (this.round?.number ?? 0) + 1;
     const letterCount = this.settings.letterSequence[number - 1] ?? 3;
     const letters = generateLetters(letterCount, this.settings.letterPool, this.deps.random);
-    this.round = { number, letters, answers: new Map(), ballot: [], votes: new Map() };
+    this.round = { number, letters, answers: new Map(), ballot: [], votes: new Map(), comments: new Map() };
     this._phase = 'answering';
 
     const duration = answerTimeMs(this.settings, letterCount);
@@ -291,6 +320,12 @@ export class Game {
       if (player) player.score += points;
     }
 
+    const comments: VoteComment[] = [];
+    for (const [voterId, text] of round.comments) {
+      const authorId = votes.get(voterId);
+      if (authorId) comments.push({ voterId, authorId, text });
+    }
+
     this._phase = 'intermission';
     this.emit({
       type: 'roundResults',
@@ -299,6 +334,7 @@ export class Game {
       letters: round.letters,
       score,
       standings: this.standings(),
+      comments,
     });
     this.afterRound();
   }
@@ -328,7 +364,12 @@ export class Game {
   }
 
   private playerViews(): PlayerView[] {
-    return [...this.players.values()].map(({ id, name, isBot }) => ({ id, name, isBot }));
+    return [...this.players.values()].map(({ id, name, isBot, personaId }) => ({
+      id,
+      name,
+      isBot,
+      ...(personaId ? { personaId } : {}),
+    }));
   }
 
   private emitLobby(): void {

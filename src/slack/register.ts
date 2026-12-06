@@ -1,4 +1,4 @@
-import type { App, BlockAction, ButtonAction } from '@slack/bolt';
+import type { App, BlockAction, ButtonAction, StaticSelectAction } from '@slack/bolt';
 import type { SlackController } from './controller.js';
 import { ANSWER_BLOCK, ANSWER_INPUT, ANSWER_VIEW } from './ids.js';
 
@@ -15,11 +15,12 @@ export function registerHandlers(app: App, controller: SlackController): void {
     if (reply) await respond({ response_type: 'ephemeral', text: reply });
   });
 
-  app.action<BlockAction<ButtonAction>>({ type: 'block_actions', action_id: /^acro_/ }, async ({ action, body, ack, respond }) => {
+  app.action<BlockAction<ButtonAction | StaticSelectAction>>({ type: 'block_actions', action_id: /^acro_/ }, async ({ action, body, ack, respond }) => {
     await ack();
+    const value = action.type === 'static_select' ? action.selected_option.value : action.value;
     const reply = await controller.action({
       actionId: action.action_id,
-      value: action.value ?? '',
+      value: value ?? '',
       userId: body.user.id,
       userName: body.user.name ?? body.user.username ?? body.user.id,
       triggerId: body.trigger_id,
