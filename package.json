@@ -5,7 +5,7 @@
   "description": "Acrophobia-style acronym game for Slack",
   "type": "module",
   "engines": {
-    "node": ">=22.9"
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
   },
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=.env src/index.ts",

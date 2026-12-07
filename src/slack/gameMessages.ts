@@ -73,10 +73,16 @@ class MessageSlot {
     this.refreshQueued = true;
     this.queue.enqueue(async () => {
       this.refreshQueued = false;
+      await this.deleteStale();
       if (!this.ts_) return; // the post failed; nothing to update
       await this.api.chat.update({ channel: this.channel, ts: this.ts_, ...this.render() });
     });
   }
+
+  /** A repost is waiting in the queue; another request before it runs is the same move. */
+  private repostQueued = false;
+  /** Old copies Slack wouldn't delete yet. Retried before each update, so none is left with live buttons. */
+  private readonly stale: string[] = [];
 
   /**
    * Moves the message to the bottom of the channel: posts it anew, keeps the new timestamp,
@@ -84,7 +90,11 @@ class MessageSlot {
    * new message, and one queued before it ran on the old message before it was deleted.
    */
   repost(onFailed: () => void): void {
+    if (this.repostQueued) return;
+    this.repostQueued = true;
     this.queue.enqueue(async () => {
+      this.repostQueued = false;
+      await this.deleteStale();
       const old = this.ts_;
       if (!old) return;
       let ts: string | undefined;
@@ -99,8 +109,24 @@ class MessageSlot {
         return;
       }
       this.ts_ = ts;
-      await this.api.chat.delete({ channel: this.channel, ts: old });
+      this.stale.push(old);
+      await this.deleteStale(true);
     });
+  }
+
+  /** Deletes old copies. Gone already counts as deleted; others stay for the next try. */
+  private async deleteStale(throwOnFailure = false): Promise<void> {
+    for (const ts of [...this.stale]) {
+      try {
+        await this.api.chat.delete({ channel: this.channel, ts });
+      } catch (error) {
+        if (slackError(error) !== 'message_not_found') {
+          if (throwOnFailure) throw error; // logged by the queue; retried before the next update
+          continue;
+        }
+      }
+      this.stale.splice(this.stale.indexOf(ts), 1);
+    }
   }
 
   private async doPost(): Promise<void> {
@@ -144,7 +170,10 @@ type Stage =
  * All Slack calls go through a serial queue, so they happen in the order things happened.
  */
 export class GameMessages {
+  /** The live messages: the game message and the board, plus the answer forms. */
   private readonly queue: SerialQueue;
+  /** The record in the game message's thread, on its own queue so slow posts never hold up the board. */
+  private readonly threadQueue: SerialQueue;
   private readonly unsubscribe: () => void;
   private readonly header: MessageSlot;
   private headerState: 'on' | 'over' | 'cancelled' = 'on';
@@ -167,6 +196,7 @@ export class GameMessages {
     private readonly deps: GameMessagesDeps,
   ) {
     this.queue = new SerialQueue((error) => deps.logger.error('Slack call failed', error));
+    this.threadQueue = new SerialQueue((error) => deps.logger.error('Slack call failed', error));
     this.header = this.slot(() =>
       gameHeaderMessage(deps.hostName, this.headerState, this.lastRound ? { round: this.lastRound, nameOf: (id) => this.nameOf(id) } : undefined),
     );
@@ -209,8 +239,8 @@ export class GameMessages {
   }
 
   /** Resolves once every queued Slack call has finished. */
-  idle(): Promise<void> {
-    return this.queue.idle();
+  async idle(): Promise<void> {
+    await Promise.all([this.queue.idle(), this.threadQueue.idle()]);
   }
 
   /** The answer form for this player, with the countdown as it is now. */
@@ -493,7 +523,7 @@ export class GameMessages {
 
   /** Posts a reply in the game message's thread. */
   private postInThread(message: Rendered): void {
-    this.queue.enqueue(async () => {
+    this.threadQueue.enqueue(async () => {
       const threadTs = this.header.ts;
       if (!threadTs) return;
       await this.deps.api.chat.postMessage({
@@ -508,7 +538,7 @@ export class GameMessages {
   private postResults(event: EventOf<'roundResults'>): void {
     const message = this.resultsOf(event);
     const answerText = new Map(event.score.answers.map((a) => [a.authorId, a.text]));
-    this.queue.enqueue(async () => {
+    this.threadQueue.enqueue(async () => {
       const ts = this.header.ts;
       if (!ts) return;
       await this.deps.api.chat.postMessage({ channel: this.game.channelId, thread_ts: ts, ...message });

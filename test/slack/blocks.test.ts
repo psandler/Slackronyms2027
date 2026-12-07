@@ -16,7 +16,13 @@ describe('blocks', () => {
       votedNames: [],
       closed: false,
     });
-    expect(contains(ballot, '<!here>')).toBe(false);
+    // Escaped wherever Slack reads mrkdwn. The button's accessibility label is plain text,
+    // which Slack never turns into a mention, so it keeps the answer as written.
+    const withoutLabels = JSON.stringify(ballot.blocks).replace(/"accessibility_label":"[^"]*"/g, '');
+    expect(withoutLabels).not.toContain('<!here>');
+    expect(ballot.text).not.toContain('<!here>');
+    expect(JSON.stringify(ballot.blocks)).toContain('"accessibility_label":"Vote for 1: Alert <!here> Bob"');
+    expect(ballot.text).toBe('Round 1 vote: A B\n1. Alert &lt;!here&gt; Bob');
     expect(buttonIds(ballot)).toEqual([ACTION.vote]);
   });
 
@@ -40,7 +46,14 @@ describe('blocks', () => {
     // A won and was fastest, but didn't vote: still marked, scores nothing.
     expect(contains(msg, "🏆 ⚡ *Apes Bake Cakes*\\nAlice · 2 votes · 🚫 *0 pts* (didn't vote)")).toBe(true);
     expect(contains(msg, '+1 for voting for the winner: Bob, Cal')).toBe(true);
-    expect(msg.text).toBe('Round 1 won by Alice');
+    // The accessible text: the headline first, then every answer and the scores.
+    expect(msg.text.split('\n')).toEqual([
+      'Round 1 won by Alice',
+      'Apes Bake Cakes: Alice, 2 votes, 0 pts',
+      'Ants Build Castles: Bob, 0 votes, 0 pts',
+      'All Bets Called: Cal, 0 votes, 0 pts',
+      'Scores after round 1 of 3: ',
+    ]);
   });
 
   it('announces co-winners on a tie', () => {

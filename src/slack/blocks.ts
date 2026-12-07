@@ -184,16 +184,35 @@ export function ballotMessage(view: BallotView): Rendered {
             type: 'section',
             block_id: entry.id,
             text: mrkdwn(text),
-            accessory: { type: 'button', action_id: ACTION.vote, text: plain('Vote'), value: encodeValue(view.gameId, entry.id, view.round), style: 'primary' },
+            accessory: {
+              type: 'button',
+              action_id: ACTION.vote,
+              text: plain('Vote'),
+              value: encodeValue(view.gameId, entry.id, view.round),
+              style: 'primary',
+              // Every button says "Vote"; screen readers hear which answer it's for.
+              accessibility_label: truncate(`Vote for ${i + 1}: ${entry.text}`, 75),
+            },
           },
     );
   });
-  return { text: `Round ${view.round}: time to vote`, blocks };
+  // The top-level text is what notifications and screen readers get, so it carries the answers too.
+  const answers = view.ballot.map((entry, i) => `${i + 1}. ${escape(entry.text)}`);
+  return { text: [`Round ${view.round} vote: ${view.letters.join(' ')}`, ...answers].join('\n'), blocks };
 }
 
 // ---- Results ----
 
 const MEDALS = ['🥇', '🥈', '🥉'];
+
+/** Standings on one plain line, for the accessible text of a message. */
+function plainStandings(standings: readonly Standing[]): string {
+  return standings.map((s) => `${escape(s.name)} ${s.score}`).join(', ');
+}
+
+function truncate(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
 
 function standingsText(standings: readonly Standing[]): string {
   return standings
@@ -236,10 +255,13 @@ export function resultsMessage(
   if (round < totalRounds) blocks.push(context('Next round starts in a few seconds…'));
 
   const winners = score.winnerIds.map(nameOf);
-  return {
-    text: winners.length ? `Round ${round} won by ${winners.join(' and ')}` : `Round ${round} results`,
-    blocks,
-  };
+  // The headline comes first, for notifications; the rest is for screen readers.
+  const text = [
+    winners.length ? `Round ${round} won by ${winners.map(escape).join(' and ')}` : `Round ${round} results`,
+    ...score.answers.map((a) => `${escape(a.text)}: ${escape(nameOf(a.authorId))}, ${plural(a.votes, 'vote')}, ${plural(a.points, 'pt')}`),
+    `Scores after round ${round} of ${totalRounds}: ${plainStandings(standings)}`,
+  ].join('\n');
+  return { text, blocks };
 }
 
 export function skippedMessage(round: number, letters: readonly string[]): Rendered {
@@ -258,7 +280,7 @@ export function gameOverMessage(standings: readonly Standing[], winnerIds: reado
       ? `🏁 *Game over!* It's a tie between ${names.join(' and ')} with ${plural(top, 'point')} each!`
       : `🏁 *Game over!* ${names[0] ?? 'Nobody'} wins with ${plural(top, 'point')}! 🎉`;
   return {
-    text: `Slackronyms game over. Winner: ${winners.map((w) => w.name).join(' and ')}`,
+    text: `Slackronyms game over. Winner: ${names.join(' and ')}\nFinal scores: ${plainStandings(standings)}`,
     blocks: [section(headline), section(`*Final scores*\n${standingsText(standings)}`), context('Type `/acro start` to play again.')],
   };
 }

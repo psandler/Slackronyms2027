@@ -17,7 +17,9 @@ export function registerHandlers(app: App, controller: SlackController): void {
 
   app.action<BlockAction<ButtonAction | StaticSelectAction>>({ type: 'block_actions', action_id: /^acro_/ }, async ({ action, body, ack, respond }) => {
     await ack();
-    const value = action.type === 'static_select' ? action.selected_option.value : action.value;
+    // A cleared select sends no option: nothing to do.
+    const value = action.type === 'static_select' ? (action.selected_option as typeof action.selected_option | null)?.value : action.value;
+    if (action.type === 'static_select' && value === undefined) return;
     const reply = await controller.action({
       actionId: action.action_id,
       value: value ?? '',
