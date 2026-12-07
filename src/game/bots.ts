@@ -12,6 +12,8 @@ export interface AnswerRequest {
   botId: string;
   persona: Persona | undefined;
   letters: readonly string[];
+  /** Aborted once the answer is no longer wanted (timed out, or the phase ended). A slow brain should stop. */
+  signal?: AbortSignal;
 }
 
 export interface VoteRequest {
@@ -20,6 +22,8 @@ export interface VoteRequest {
   letters: readonly string[];
   /** The ballot without the bot's own answer. */
   ballot: readonly BallotEntry[];
+  /** Aborted once the vote is no longer wanted (timed out, or the phase ended). */
+  signal?: AbortSignal;
 }
 
 export interface VoteDecision {
@@ -101,15 +105,15 @@ export class BotDriver {
       case 'roundStarted':
         this.cancelPending();
         for (const bot of this.bots()) {
-          const request: AnswerRequest = { botId: bot.id, persona: bot.persona, letters: event.letters };
+          const base = { botId: bot.id, persona: bot.persona, letters: event.letters };
           const fits = (text: string) => checkAnswer(event.letters, text, this.game.settings.maxAnswerLength).ok;
-          const fallback = () => toList(this.fallback.answer(request) as string | readonly string[]).filter(fits);
+          const fallback = () => toList(this.fallback.answer(base) as string | readonly string[]).filter(fits);
           this.act<string[]>({
             round: event.round,
             phase: 'answering',
             delay: this.game.settings.botAnswerDelayMs,
-            think: () => {
-              const thought = this.brain.answer(request);
+            think: (signal) => {
+              const thought = this.brain.answer({ ...base, signal });
               return isPromise(thought) ? thought.then((a) => toList(a).filter(fits)) : toList(thought).filter(fits);
             },
             fallback,
@@ -139,7 +143,7 @@ export class BotDriver {
             round: event.round,
             phase: 'voting',
             delay: this.game.settings.botVoteDelayMs,
-            think: () => this.brain.vote(request),
+            think: (signal) => this.brain.vote({ ...request, signal }),
             fallback: () => this.fallback.vote(request) as VoteDecision,
             usable: (decision) => ballot.some((b) => b.id === decision.ballotId),
             apply: (decision) => this.game.vote(bot.id, decision.ballotId, decision.comment),
@@ -166,7 +170,8 @@ export class BotDriver {
     round: number;
     phase: 'answering' | 'voting';
     delay: readonly [number, number];
-    think: () => MaybePromise<T>;
+    /** The signal is aborted when the thought is no longer wanted. */
+    think: (signal: AbortSignal) => MaybePromise<T>;
     fallback: () => T;
     usable: (value: T) => boolean;
     apply: (value: T) => void;
@@ -174,6 +179,9 @@ export class BotDriver {
     let decided: { value: T } | null = null;
     let due = false;
     let done = false;
+    // Stops a slow brain (an LLM call) once its answer can't be used, so it doesn't hold up the model.
+    const abort = new AbortController();
+    this.pending.push(() => abort.abort());
 
     const perform = () => {
       if (done || !decided) return;
@@ -186,15 +194,24 @@ export class BotDriver {
       if (due) perform();
     };
     const failed = (error: unknown) => {
+      if (abort.signal.aborted) return; // we stopped it ourselves
       this.deps.onBrainError?.(error);
       decide(undefined);
     };
 
     try {
-      const thought = plan.think();
+      const thought = plan.think(abort.signal);
       if (isPromise(thought)) {
         thought.then(decide, failed);
-        this.pending.push(this.deps.scheduler.schedule(this.deps.thinkTimeoutMs ?? DEFAULT_THINK_TIMEOUT_MS, () => decide(undefined)));
+        const timeoutMs = this.deps.thinkTimeoutMs ?? DEFAULT_THINK_TIMEOUT_MS;
+        this.pending.push(
+          this.deps.scheduler.schedule(timeoutMs, () => {
+            if (decided) return;
+            this.deps.onBrainError?.(new Error(`No reply within ${timeoutMs / 1000}s`));
+            abort.abort();
+            decide(undefined);
+          }),
+        );
       } else {
         decide(thought);
       }

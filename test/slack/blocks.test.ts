@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { scoreRound } from '../../src/game/scoring.js';
-import { answerModal, ballotMessage, escape, gameOverMessage, resultsMessage } from '../../src/slack/blocks.js';
+import { answerModal, ballotMessage, boardMessage, escape, gameOverMessage, resultsMessage } from '../../src/slack/blocks.js';
 import { ACTION } from '../../src/slack/ids.js';
 import { buttonIds, contains } from '../helpers/fakeSlack.js';
 
@@ -65,5 +65,27 @@ describe('blocks', () => {
     expect(JSON.stringify(answerModal({ gameId: 'g1', round: 2, letters: ['T'], currentAnswer: undefined, maxLength: 200, secondsLeft: 10 }))).toContain('⏰ *10s left!*');
     expect(JSON.stringify(answerModal({ gameId: 'g1', round: 2, letters: ['T'], currentAnswer: undefined, maxLength: 200, secondsLeft: 11 }))).toContain('⏳ *11s* left');
     expect(JSON.stringify(answerModal({ gameId: 'g1', round: 2, letters: ['T'], currentAnswer: undefined, maxLength: 200, secondsLeft: 0, closed: true }))).toContain('Answers are closed');
+  });
+
+  it("splits long results across sections, so Slack's 3,000-character limit is never hit", () => {
+    // Eight 200-character answers of ampersands: each escapes to 1,000 characters.
+    const ids = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+    const score = scoreRound({
+      letterCount: 1,
+      answers: ids.map((id, i) => ({ authorId: id, text: `A${'&'.repeat(199)}`, submittedAt: i })),
+      votes: new Map([['B', 'A']]),
+      speedBonus: 2,
+      votedForWinnerBonus: 1,
+    });
+    const sectionTexts = (blocks: readonly { type: string }[]) =>
+      blocks.filter((b) => b.type === 'section').map((b) => (b as unknown as { text: { text: string } }).text.text);
+    const results = resultsMessage(1, 3, ['A'], score, [], (id) => id);
+    const board = boardMessage({ hostName: 'Host', main: { text: '', blocks: [] }, lastRound: { round: 1, letters: ['A'], score }, nameOf: (id) => id });
+    for (const message of [results, board]) {
+      const texts = sectionTexts(message.blocks);
+      expect(Math.max(...texts.map((t) => t.length))).toBeLessThanOrEqual(3000);
+      expect(texts.join('')).toContain('&amp;'.repeat(199));
+    }
+    expect(sectionTexts(results.blocks).length).toBeGreaterThan(2);
   });
 });

@@ -80,7 +80,17 @@ const done = new Promise<void>((resolve) => {
   });
 });
 
-for (let i = 0; i < Number(opts.bots); i++) game.addBot('HOST');
+const { minPlayers, maxPlayers } = game.settings;
+const botCount = Number(opts.bots);
+if (!Number.isInteger(botCount) || botCount < minPlayers || botCount > maxPlayers) {
+  console.error(`--bots must be a whole number from ${minPlayers} to ${maxPlayers} (got "${opts.bots}").`);
+  process.exit(1);
+}
+for (let i = 0; i < botCount; i++) game.addBot('HOST');
 console.log(`Bots: ${game.getPlayers().map((p) => p.name).join(', ')}`);
-game.start('HOST');
+const startResult = game.start('HOST');
+if (!startResult.ok) {
+  console.error(`Couldn't start: ${startResult.error}`);
+  process.exit(1);
+}
 await done;

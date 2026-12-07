@@ -24,7 +24,7 @@ export class LlmBrain implements BotBrain {
     this.drafts = options.drafts ?? 5;
   }
 
-  async answer({ persona, letters }: AnswerRequest): Promise<string[]> {
+  async answer({ persona, letters, signal }: AnswerRequest): Promise<string[]> {
     const system = playerSystem(persona);
     const draftSchema = {
       type: 'object',
@@ -42,6 +42,7 @@ export class LlmBrain implements BotBrain {
     const drafted = await this.chat(system, `Letters: ${showLetters(letters)}\nWrite ${this.drafts} different answers. Reply as JSON.`, {
       schema: draftSchema,
       maxTokens: 400,
+      ...(signal ? { signal } : {}),
     });
     const raw = parseJson<{ answers?: unknown }>(drafted)?.answers;
     const clean = [...new Set((Array.isArray(raw) ? raw : []).filter((a): a is string => typeof a === 'string'))]
@@ -55,13 +56,14 @@ export class LlmBrain implements BotBrain {
       system,
       `Letters: ${showLetters(letters)}\nYour drafts:\n${numbered(order)}\nWhich draft is funniest? Reply as JSON.`,
       order.length,
+      signal,
     );
     // The favorite first; the other drafts are spares in case another player already wrote it.
     const best = order[choice - 1] ?? order[0]!;
     return [best, ...order.filter((a) => a !== best)];
   }
 
-  async vote({ persona, letters, ballot }: VoteRequest): Promise<VoteDecision> {
+  async vote({ persona, letters, ballot, signal }: VoteRequest): Promise<VoteDecision> {
     // Each bot sees its own order, so a model's lean toward the first entry evens out.
     const order = shuffle(this.options.random, ballot);
     const schema = {
@@ -76,7 +78,7 @@ export class LlmBrain implements BotBrain {
     const reply = await this.chat(
       voterSystem(persona),
       `Letters: ${showLetters(letters)}\nAnswers:\n${numbered(order.map((b) => b.text))}\nVote for the one you find funniest, and give a reason in character, in one sentence of at most 20 words. Reply as JSON.`,
-      { schema, temperature: 0.7, maxTokens: 200 },
+      { schema, temperature: 0.7, maxTokens: 200, ...(signal ? { signal } : {}) },
     );
     const parsed = parseJson<{ choice?: unknown; reason?: unknown }>(reply);
     const picked = typeof parsed?.choice === 'number' ? order[parsed.choice - 1] : undefined;
@@ -85,14 +87,14 @@ export class LlmBrain implements BotBrain {
     return comment ? { ballotId: picked.id, comment } : { ballotId: picked.id };
   }
 
-  private async pickNumber(system: string, user: string, count: number): Promise<number> {
+  private async pickNumber(system: string, user: string, count: number, signal: AbortSignal | undefined): Promise<number> {
     const schema = {
       type: 'object',
       properties: { choice: { type: 'integer', enum: Array.from({ length: count }, (_, i) => i + 1) } },
       required: ['choice'],
       additionalProperties: false,
     };
-    const reply = await this.chat(system, user, { schema, temperature: 0.3, maxTokens: 50 });
+    const reply = await this.chat(system, user, { schema, temperature: 0.3, maxTokens: 50, ...(signal ? { signal } : {}) });
     const choice = parseJson<{ choice?: unknown }>(reply)?.choice;
     return typeof choice === 'number' && choice >= 1 && choice <= count ? choice : 1;
   }

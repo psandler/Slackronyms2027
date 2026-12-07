@@ -45,14 +45,18 @@ interface RoundState {
   comments: Map<string, string>;
 }
 
-/** What makes two answers the same: their words, ignoring case, punctuation and spacing. */
+/**
+ * What makes two answers the same: their words, ignoring case, punctuation and spacing.
+ * Like checkAnswer, only pieces with a letter count as words, so "Tacos 123 Beans" is "tacos beans".
+ */
 export function answerKey(text: string): string {
   return text
     .normalize('NFD')
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, '')
-    .trim()
-    .replace(/\s+/g, ' ');
+    .split(/\s+/)
+    .filter((piece) => /\p{L}/u.test(piece))
+    .map((word) => word.replace(/[^\p{L}\p{N}]/gu, ''))
+    .join(' ');
 }
 
 const OK: Result = { ok: true };

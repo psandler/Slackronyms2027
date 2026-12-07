@@ -70,7 +70,26 @@ describe('BotDriver with a slow brain', () => {
     expect(h.all('answerAccepted').map((e) => e.playerId)).toEqual(['bot-1', 'bot-2']);
     h.scheduler.advance(7_000); // the think timeout
     expect(h.all('answerAccepted').map((e) => e.playerId)).toEqual(['bot-1', 'bot-2', 'bot-3']);
-    expect(errors).toHaveLength(1);
+    // The failure and the stall are both reported; the stalled request is told to stop.
+    expect(errors.map((e) => (e as Error).message)).toEqual(['server down', 'No reply within 10s']);
+    expect(m.answers[2]!.request.signal?.aborted).toBe(true);
+    expect(m.answers[0]!.request.signal?.aborted).toBe(false); // the others finished on their own
+  });
+
+  it('tells a brain still thinking when the phase ends, and reports nothing for it', async () => {
+    const m = manualBrain();
+    const errors: unknown[] = [];
+    const h = setup(m.brain, errors);
+    h.game.addBot(HOST);
+    h.game.join('A', 'Alice');
+    h.game.join('B', 'Bob');
+    h.game.start(HOST);
+    const signal = m.answers[0]!.request.signal!;
+    h.game.cancel(HOST);
+    expect(signal.aborted).toBe(true);
+    m.answers[0]!.reject(new Error('aborted'));
+    await flush();
+    expect(errors).toEqual([]);
   });
 
   it('ignores a reply that arrives after its phase is over', async () => {

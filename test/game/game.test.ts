@@ -89,6 +89,9 @@ describe('Game rounds', () => {
     expectOk(game.submitAnswer('A', validAnswer('x')));
     const copy = `  ${validAnswer('x').toUpperCase().replace(' ', ',   ')}!`;
     expect(game.submitAnswer('B', copy)).toEqual({ ok: false, error: 'Someone already wrote that one! Change at least one word.' });
+    // Pieces without a letter aren't words, so adding a number doesn't make it different.
+    const padded = validAnswer('x').replace(' ', ' 123 & ');
+    expect(game.submitAnswer('B', padded)).toEqual({ ok: false, error: 'Someone already wrote that one! Change at least one word.' });
     expectOk(game.submitAnswer('B', validAnswer('y')));
     expectOk(game.submitAnswer('A', validAnswer('x'))); // resubmitting your own answer is fine
     expect(game.currentAnswer('B')).toBe(validAnswer('y'));
