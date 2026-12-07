@@ -28,6 +28,29 @@ const section = (text: string): Block => ({ type: 'section', text: mrkdwn(text) 
 const context = (text: string): Block => ({ type: 'context', elements: [mrkdwn(text)] });
 const header = (text: string): Block => ({ type: 'header', text: plain(text) });
 
+/** Slack refuses a section whose text is longer than this. */
+const SECTION_MAX = 3000;
+
+/**
+ * Lines of text in as few sections as fit: usually one. Long answers (escaping can make them
+ * longer) spill into more, so Slack never refuses the message. Each line alone is well under the limit.
+ */
+function sections(lines: readonly string[], separator: string): Block[] {
+  const texts: string[] = [];
+  let current = '';
+  for (const line of lines) {
+    const next = current ? current + separator + line : line;
+    if (next.length > SECTION_MAX && current) {
+      texts.push(current);
+      current = line;
+    } else {
+      current = next;
+    }
+  }
+  if (current) texts.push(current);
+  return texts.map(section);
+}
+
 const lettersText = (letters: readonly string[]) => letters.join('  ');
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const nameList = (names: readonly string[]) => (names.length ? names.map(escape).join(', ') : '_nobody yet_');
@@ -201,7 +224,7 @@ export function resultsMessage(
     return `${marks}*${escape(a.text)}*\n${author} · ${votes} · *${plural(a.points, 'pt')}* (${parts.join(', ')})`;
   });
 
-  const blocks: Block[] = [header(`Round ${round} results: ${lettersText(letters)}`), section(lines.join('\n\n'))];
+  const blocks: Block[] = [header(`Round ${round} results: ${lettersText(letters)}`), ...sections(lines, '\n\n')];
 
   const voterBonusNames = [...score.voterBonuses.entries()].filter(([, pts]) => pts > 0).map(([id]) => nameOf(id));
   if (voterBonusNames.length) blocks.push(context(`+1 for voting for the winner: ${nameList(voterBonusNames)}`));
@@ -264,7 +287,7 @@ export function gameHeaderMessage(
         ? 'Game over. The results are in this thread.'
         : 'This game was stopped.';
   const blocks = [section(`${intro} ${rest}`)];
-  if (lastRound) blocks.push(section(lastRoundText(lastRound.round, lastRound.nameOf)));
+  if (lastRound) blocks.push(...lastRoundBlocks(lastRound.round, lastRound.nameOf));
   return { text: `Slackronyms, hosted by ${hostName}`, blocks };
 }
 
@@ -295,18 +318,18 @@ export function boardMessage(view: BoardView): Rendered {
   // What happened so far on top; what to do now at the bottom, where the eye lands.
   // (No colored attachment: Slack folds long ones behind "Show more", buttons included.)
   const blocks: Block[] = [context(`🔤 *Slackronyms* · hosted by ${escape(view.hostName)}`)];
-  if (view.lastRound) blocks.push(section(lastRoundText(view.lastRound, view.nameOf)));
+  if (view.lastRound) blocks.push(...lastRoundBlocks(view.lastRound, view.nameOf));
   if (view.standings?.length) blocks.push(context(`*Scores:* ${scoreLine(view.standings)}`));
   blocks.push({ type: 'divider' }, ...view.main.blocks);
   return { text: view.main.text, blocks };
 }
 
-function lastRoundText({ round, letters, score }: LastRound, nameOf: (id: string) => string): string {
+function lastRoundBlocks({ round, letters, score }: LastRound, nameOf: (id: string) => string): Block[] {
   const lines = score.answers.map((a) => {
     const mark = a.isWinner ? '🏆 ' : '';
     return `${mark}${escape(a.text)} · _${escape(nameOf(a.authorId))}_ · ${plural(a.points, 'pt')}`;
   });
-  return [`*Last round (${round}: ${letters.join(' ')})*`, ...lines].join('\n');
+  return sections([`*Last round (${round}: ${letters.join(' ')})*`, ...lines], '\n');
 }
 
 /** All standings on one line, for the bottom of the board. */

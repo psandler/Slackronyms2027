@@ -52,6 +52,12 @@ const GAME_OVER = 'That game is over.';
 const ROUND_OVER = 'That round is over.';
 
 /**
+ * Message subtypes that are still a person posting in the channel: a file, a `/me` message, or a
+ * thread reply also sent to the channel. Other subtypes (edits, deletions, joins) don't move the board.
+ */
+const PERSON_SUBTYPES = new Set(['file_share', 'me_message', 'thread_broadcast']);
+
+/**
  * Turns Slack requests (the slash command, button clicks, the answer form) into game commands.
  * Knows nothing about Bolt: the Bolt wiring in register.ts passes plain inputs in and sends
  * the returned text back to the user privately.
@@ -139,8 +145,10 @@ export class SlackController {
    * from apps (this one included) don't count.
    */
   channelMessage(input: ChannelMessageInput): void {
-    if (input.subtype || input.botId || !input.userId) return;
-    if (input.threadTs && input.threadTs !== input.ts) return;
+    if (input.botId || !input.userId) return;
+    if (input.subtype && !PERSON_SUBTYPES.has(input.subtype)) return;
+    // A thread reply stays in its thread, unless it's also sent to the channel.
+    if (input.threadTs && input.threadTs !== input.ts && input.subtype !== 'thread_broadcast') return;
     const session = this.session;
     if (!session || session.game.channelId !== input.channelId || this.deps.manager.current !== session.game) return;
     session.messages.noteChatter();
@@ -157,15 +165,20 @@ export class SlackController {
 
     const { game } = opened;
     const hostName = await this.names.nameOf(input.userId, input.userName);
+    // The host may have stopped the game while we looked up their name.
+    if (this.deps.manager.current !== game) return null;
     const messages = new GameMessages(game, { ...this.deps, hostName });
     try {
       await messages.open();
     } catch (error) {
       this.deps.logger.error('Could not post the lobby message', error);
-      messages.dispose();
+      // Cancel first, so a game message that did get posted says the game was stopped.
       game.cancel(input.userId);
+      messages.dispose();
       return "I couldn't post in this channel. If it's private, invite me first with `/invite @Slackronyms`.";
     }
+    // Stopped while posting: the messages already show that, and must not replace a newer game.
+    if (this.deps.manager.current !== game) return null;
     this.session = { game, messages };
     return null;
   }
@@ -175,8 +188,23 @@ export class SlackController {
     if (!game.getPlayer(input.userId)) return "You're not in this game, so you can't answer. You can still watch!";
     const messages = this.session?.messages;
     if (!messages) return GAME_OVER;
-    const opened = await this.deps.api.views.open({ trigger_id: input.triggerId, view: messages.answerForm(input.userId) });
-    if (opened.view?.id) messages.trackAnswerForm(opened.view.id, input.userId);
+    const round = game.roundNumber;
+    // What the form should say if answering ends before Slack has opened it.
+    const closedForm = messages.answerForm(input.userId, true);
+    let viewId: string | undefined;
+    try {
+      viewId = (await this.deps.api.views.open({ trigger_id: input.triggerId, view: messages.answerForm(input.userId) })).view?.id;
+    } catch (error) {
+      this.deps.logger.error('Could not open the answer form', error);
+      return "I couldn't open the answer form. Please click *Submit answer* again.";
+    }
+    if (!viewId) return null;
+    if (game.roundNumber === round && game.phase === 'answering') {
+      messages.trackAnswerForm(viewId, input.userId);
+    } else {
+      // Answering ended while the form was opening: show it closed rather than counting down.
+      this.deps.api.views.update({ view_id: viewId, view: closedForm }).catch(() => undefined);
+    }
     return null;
   }
 }

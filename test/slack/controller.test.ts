@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BotDriver, WordListBrain, type BotBrain } from '../../src/game/bots.js';
 import { Game } from '../../src/game/game.js';
 import { GameManager } from '../../src/game/manager.js';
@@ -558,5 +558,120 @@ describe('SlackController: keeping the board at the bottom', () => {
     for (let i = 0; i < 120 && !contains(t.board(), 'Scores after round 1'); i++) await wait(t, 1_000);
     expect(contains(t.board(), 'Scores after round 1')).toBe(true);
     expect(contains(t.board(), 'Your move')).toBe(false);
+  });
+});
+
+describe('SlackController: Slack being slow or refusing', () => {
+  async function answering() {
+    const t = setup();
+    await t.start();
+    await t.click(ACTION.join, HOST);
+    await t.click(ACTION.addBot, HOST);
+    await t.click(ACTION.addBot, HOST);
+    await t.click(ACTION.start, HOST);
+    await t.settle();
+    return t;
+  }
+
+  async function wait(t: ReturnType<typeof setup>, ms: number) {
+    t.scheduler.advance(ms);
+    await t.settle();
+  }
+
+  const slackError = (code: string) => Object.assign(new Error(code), { data: { error: code } });
+
+  it('counts files, /me messages and replies also sent to the channel as chat', async () => {
+    for (const extra of [{ subtype: 'file_share' }, { subtype: 'me_message' }, { subtype: 'thread_broadcast', threadTs: 'ts1' }]) {
+      const t = await answering();
+      t.chat(extra);
+      await wait(t, 3_000);
+      expect(t.slack.deleted).toHaveLength(1);
+    }
+  });
+
+  it('tries the repost again if Slack refuses the new board', async () => {
+    const t = await answering();
+    const old = t.controller.messages!.boardTs;
+    t.slack.api.chat.postMessage.mockRejectedValueOnce(slackError('ratelimited'));
+    t.chat();
+    await wait(t, 3_000);
+    expect(t.slack.deleted).toEqual([]);
+    expect(t.controller.messages!.boardTs).toBe(old);
+    expect(t.errors).toHaveLength(1);
+
+    await wait(t, 10_000); // the next try, after the usual gap
+    expect(t.slack.deleted).toEqual([old]);
+  });
+
+  it('keeps to the 10-second gap when a phase starts right after a repost', async () => {
+    const t = await answering();
+    t.chat();
+    await wait(t, 3_000); // repost at 3s
+    expect(t.slack.deleted).toHaveLength(1);
+    await wait(t, 1_000);
+    t.chat(); // 4s
+    await wait(t, 1_000);
+    t.controller.submitAnswer({ userId: HOST, privateMetadata: t.answerMeta(), text: t.validAnswer() });
+    await wait(t, 0); // 5s: every human answered, so the bots answer and voting starts
+    expect(contains(t.board(), 'Round 1 vote')).toBe(true); // updated in place
+    expect(t.slack.deleted).toHaveLength(1);
+
+    await wait(t, 7_999);
+    expect(t.slack.deleted).toHaveLength(1);
+    await wait(t, 1); // 13s: 10 seconds after the last repost
+    expect(t.slack.deleted).toHaveLength(2);
+    expect(contains(t.board(), 'Round 1 vote')).toBe(true);
+  });
+
+  it('keeps updating an answer form after a temporary Slack error', async () => {
+    const t = await answering();
+    await t.click(ACTION.answer, HOST); // V1
+    t.slack.api.views.update.mockRejectedValueOnce(slackError('ratelimited'));
+    await wait(t, 10_000);
+    expect(t.errors).toHaveLength(1);
+    await wait(t, 10_000);
+    expect(contains(t.slack.viewUpdates.at(-1)!.view, '*40s* left')).toBe(true);
+  });
+
+  it('says so when Slack fails to open the answer form', async () => {
+    const t = await answering();
+    t.slack.api.views.open.mockRejectedValueOnce(slackError('expired_trigger_id'));
+    expect(await t.click(ACTION.answer, HOST)).toContain("I couldn't open the answer form");
+  });
+
+  it('shows a form closed if answering ended while Slack was opening it', async () => {
+    const t = await answering();
+    t.slack.api.views.open.mockImplementationOnce(async () => {
+      t.scheduler.advance(60_000); // time runs out meanwhile
+      return { view: { id: 'V_LATE' } };
+    });
+    expect(await t.click(ACTION.answer, HOST)).toBeNull();
+    await vi.waitFor(() => expect(t.slack.viewUpdates.find((u) => u.view_id === 'V_LATE')).toBeDefined());
+    expect(contains(t.slack.viewUpdates.find((u) => u.view_id === 'V_LATE')!.view, 'Answers are closed')).toBe(true);
+    await wait(t, 10_000);
+    expect(t.slack.viewUpdates.filter((u) => u.view_id === 'V_LATE')).toHaveLength(1); // not tracked
+  });
+
+  it("doesn't keep a game the host stopped while it was being posted", async () => {
+    const t = setup();
+    const post = t.slack.api.chat.postMessage.getMockImplementation()!;
+    t.slack.api.chat.postMessage.mockImplementationOnce(async (args) => {
+      t.manager.current!.cancel(HOST); // stopped while the game message is posted
+      return post(args);
+    });
+    expect(await t.start()).toBeNull();
+    expect(t.controller.messages).toBeNull();
+    expect(t.manager.current).toBeNull();
+    expect(await t.start()).toBeNull(); // a new game starts cleanly
+    expect(t.controller.messages).not.toBeNull();
+  });
+
+  it('marks the game message stopped if the board could not be posted', async () => {
+    const t = setup();
+    const post = t.slack.api.chat.postMessage.getMockImplementation()!;
+    t.slack.api.chat.postMessage.mockImplementationOnce(post).mockRejectedValueOnce(slackError('channel_not_found'));
+    expect(await t.start()).toContain('/invite @Slackronyms');
+    expect(t.manager.current).toBeNull();
+    await vi.waitFor(() => expect(contains(t.slack.current('ts1'), 'This game was stopped.')).toBe(true));
   });
 });

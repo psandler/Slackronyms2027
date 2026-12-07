@@ -175,10 +175,10 @@ Worked example (4-letter round, every author voted):
   - The board shows the game as it is now, updated in place: the lobby, each round, each vote, the results, and the final scores. Updates don't notify anyone. Nothing is ever posted in the board's thread, so it can be deleted and posted again freely.
 - **The board stays at the bottom.** When a person posts a top-level message in the channel while a round or a vote is open, the board is posted again at the bottom:
   - after 3 seconds with no new message, so a burst of chat moves it once;
-  - at most once every 10 seconds;
-  - not in the last 5 seconds of a round or vote. Chat then, in the lobby or in the pause between rounds instead moves the board when the next round or vote starts.
-  - Thread replies, edits, deletions and messages from apps (this one included) don't count.
-  - The new board is posted first, then the old one is deleted. Countdown updates and reposts take turns on one queue, so an update never targets the deleted board.
+  - at most once every 10 seconds, including when a phase starts;
+  - not in the last 5 seconds of a round or vote. Chat then, in the lobby or in the pause between rounds instead moves the board when the next round or vote starts (or 10 seconds after the last move, if that's later; until then the board is updated where it is).
+  - Messages, files, `/me` messages and thread replies also sent to the channel count. Other thread replies, edits, deletions and messages from apps (this one included) don't.
+  - The new board is posted first, then the old one is deleted. Countdown updates and reposts take turns on one queue, so an update never targets the deleted board. If Slack refuses the new board, the move is tried again 10 seconds later.
   - Buttons say which game and round they belong to, not which message, so a button from an old board or an earlier round is refused ("That round is over.").
   - The app only hears chat in channels it's a member of, so invite it to the game channel.
 - **On the board, what to do now is always last,** at the bottom where the eye lands: the Join and Start buttons, the Submit button, or the answers with their Vote buttons. Everything else sits above it: the last round's results and the scores at the top, then the round's letters, countdown and who has answered or voted.
@@ -190,7 +190,7 @@ Worked example (4-letter round, every author voted):
 
 **Technical design:**
 
-- **Stack:** TypeScript on Node 22+, using `@slack/bolt` in Socket Mode.
+- **Stack:** TypeScript on Node 22.9+ (for `--env-file-if-exists`), using `@slack/bolt` in Socket Mode.
 - **Code structure:** the rules engine (`src/game/`) is pure TypeScript with no Slack imports. It takes commands (join, submit, vote, tick) and returns the new state plus events. The Slack layer (`src/slack/`) turns Slack actions into commands and events into messages. LLM bots live in `src/llm/` (no Slack imports either) and plug into the engine's `BotBrain` interface.
 - **Time and randomness are injected** (a clock, timers and a random number generator), so tests are deterministic.
 - **Configuration:** the Slack tokens come from `.env`, which is git-ignored. The Slack app is created from `slack-manifest.yaml`, as described in README.md. Bot scopes: `commands`, `chat:write`, `chat:write.public` (so the app can post in public channels without an invite), `chat:write.customize` (so bot comments appear under the persona's name and icon; without it they're posted plainly, naming the bot), `users:read` (for display names), and `channels:history` and `groups:history` (to hear chat in public and private channels, for the `message.channels` and `message.groups` events that keep the board at the bottom).

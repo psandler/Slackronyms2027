@@ -83,13 +83,22 @@ class MessageSlot {
    * then deletes the old one. It runs on the queue, so an update queued after it targets the
    * new message, and one queued before it ran on the old message before it was deleted.
    */
-  repost(): void {
+  repost(onFailed: () => void): void {
     this.queue.enqueue(async () => {
       const old = this.ts_;
       if (!old) return;
-      const result = await this.api.chat.postMessage({ channel: this.channel, ...this.render() });
-      if (!result.ts) return;
-      this.ts_ = result.ts;
+      let ts: string | undefined;
+      try {
+        ts = (await this.api.chat.postMessage({ channel: this.channel, ...this.render() })).ts;
+      } catch (error) {
+        onFailed();
+        throw error; // logged by the queue
+      }
+      if (!ts) {
+        onFailed();
+        return;
+      }
+      this.ts_ = ts;
       await this.api.chat.delete({ channel: this.channel, ts: old });
     });
   }
@@ -321,9 +330,16 @@ export class GameMessages {
   private show(stage: Stage): void {
     this.stage = stage;
     if (this.buried && this.activeEndsAt() !== null) {
-      // People chatted during the pause (or the last seconds): start the new phase at the bottom.
+      // People chatted during the pause (or the last seconds): start the new phase at the bottom,
+      // keeping to the gap between reposts. Until then, the board is updated where it is.
       this.cancelRepost();
-      this.repostBoard();
+      const wait = this.lastRepostAt + REPOST_GAP_MS - this.deps.scheduler.now();
+      if (wait <= 0) {
+        this.repostBoard();
+        return;
+      }
+      this.board.refresh();
+      this.repostTimer = this.deps.scheduler.schedule(wait, () => this.tryRepost());
     } else {
       this.board.refresh();
     }
@@ -353,7 +369,12 @@ export class GameMessages {
   private repostBoard(): void {
     this.buried = false;
     this.lastRepostAt = this.deps.scheduler.now();
-    this.board.repost();
+    this.board.repost(() => {
+      // Slack refused the new board, so the old one is still buried: try again after the usual gap.
+      this.buried = true;
+      if (this.disposed || this.repostTimer) return; // newer chatter already has one scheduled
+      this.repostTimer = this.deps.scheduler.schedule(REPOST_GAP_MS, () => this.tryRepost());
+    });
   }
 
   private cancelRepost(): void {
@@ -449,8 +470,10 @@ export class GameMessages {
       this.queue.enqueue(async () => {
         try {
           await this.deps.api.views.update({ view_id: viewId, view });
-        } catch {
-          this.answerForms.delete(viewId); // closed or submitted in the meantime
+        } catch (error) {
+          // Slack says not_found once the form is closed or submitted; anything else may pass, so keep it.
+          if (slackError(error) === 'not_found') this.answerForms.delete(viewId);
+          else this.deps.logger.error('Could not update an answer form', error);
         }
       });
     }
@@ -550,7 +573,12 @@ export class GameMessages {
   }
 }
 
+/** The error code from a failed Slack Web API call, such as "not_found". */
+function slackError(error: unknown): string | undefined {
+  return (error as { data?: { error?: string } } | undefined)?.data?.error;
+}
+
 function isScopeError(error: unknown): boolean {
-  const code = (error as { data?: { error?: string } } | undefined)?.data?.error;
+  const code = slackError(error);
   return code === 'missing_scope' || code === 'not_allowed_token_type';
 }

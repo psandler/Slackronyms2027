@@ -14,6 +14,8 @@ export interface ChatOptions {
   schema?: object;
   temperature?: number;
   maxTokens?: number;
+  /** Cancels the request, for example when the bot's answer is no longer wanted. */
+  signal?: AbortSignal;
 }
 
 export interface LlmClientOptions {
@@ -55,14 +57,19 @@ export function createLlmClient(options: LlmClientOptions) {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: chatOptions.signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), chatOptions.signal]) : AbortSignal.timeout(timeoutMs),
     });
-    const json = (await res.json()) as ChatCompletionResponse;
+    // Read the body as text first: an error page may not be JSON, and the status should still show.
+    const raw = await res.text();
     const wallMs = performance.now() - started;
-    if (!res.ok || json.error) {
-      const message = typeof json.error === 'string' ? json.error : json.error?.message;
-      throw new Error(`HTTP ${res.status}: ${message ?? 'request failed'}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${errorMessage(raw)}`);
+    let json: ChatCompletionResponse;
+    try {
+      json = JSON.parse(raw) as ChatCompletionResponse;
+    } catch {
+      throw new Error(`HTTP ${res.status}: not JSON: ${raw.slice(0, 200)}`);
     }
+    if (json.error) throw new Error(`HTTP ${res.status}: ${errorMessage(raw)}`);
     const tokens = json.usage?.completion_tokens;
     const tokensPerSec = json.stats?.tokens_per_second ?? (tokens ? tokens / (wallMs / 1000) : undefined);
     return { content: stripThinking(json.choices?.[0]?.message?.content ?? ''), wallMs, tokensPerSec };
@@ -75,6 +82,18 @@ export function createLlmClient(options: LlmClientOptions) {
   }
 
   return { baseUrl, chat, listModels };
+}
+
+/** The error message from a server's reply: its JSON error if it has one, else the start of the body. */
+function errorMessage(raw: string): string {
+  try {
+    const error = (JSON.parse(raw) as ChatCompletionResponse).error;
+    const message = typeof error === 'string' ? error : error?.message;
+    if (message) return message;
+  } catch {
+    // not JSON; fall through
+  }
+  return raw.trim().slice(0, 200) || 'request failed';
 }
 
 export function stripThinking(text: string): string {
