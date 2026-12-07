@@ -1,7 +1,7 @@
 import type { Game, Result } from '../game/game.js';
 import type { GameManager } from '../game/manager.js';
 import type { Scheduler } from '../game/scheduler.js';
-import { answerModal, HELP_TEXT, RANDOM_BOT } from './blocks.js';
+import { HELP_TEXT, RANDOM_BOT } from './blocks.js';
 import { GameMessages } from './gameMessages.js';
 import { ACTION, decodeValue } from './ids.js';
 import { NameDirectory, type Logger, type SlackApi } from './slackApi.js';
@@ -30,6 +30,7 @@ export interface ActionInput {
 
 export interface AnswerInput {
   userId: string;
+  viewId?: string;
   privateMetadata: string;
   text: string;
 }
@@ -90,13 +91,10 @@ export class SlackController {
         return errorOf(game.cancel(userId));
       case ACTION.answer:
         return this.openAnswerForm(game, input);
-      case ACTION.vote: {
-        const ballotId = arg ?? '';
-        const result = game.vote(userId, ballotId);
-        if (!result.ok) return result.error;
-        const text = this.session?.messages.ballotText(ballotId);
-        return text ? `Your vote for “${text}” is in. You can change it until voting closes.` : 'Your vote is in.';
-      }
+      case ACTION.vote:
+        // No private confirmation: Slack shows those below the board, burying its buttons.
+        // The board's "Voted:" list shows the vote counted.
+        return errorOf(game.vote(userId, arg ?? ''));
       default:
         this.deps.logger.error(`Unknown action ${input.actionId}`);
         return null;
@@ -114,7 +112,14 @@ export class SlackController {
     const game = this.deps.manager.current;
     if (!game || game.id !== meta.gameId) return GAME_OVER;
     if (game.roundNumber !== meta.round || game.phase !== 'answering') return 'That round has closed.';
-    return errorOf(game.submitAnswer(input.userId, input.text));
+    const error = errorOf(game.submitAnswer(input.userId, input.text));
+    if (!error && input.viewId) this.session?.messages.forgetAnswerForm(input.viewId);
+    return error;
+  }
+
+  /** The player closed the answer form without submitting. */
+  answerFormClosed(viewId: string): void {
+    this.session?.messages.forgetAnswerForm(viewId);
   }
 
   private async startLobby(input: CommandInput): Promise<string | null> {
@@ -139,16 +144,10 @@ export class SlackController {
   private async openAnswerForm(game: Game, input: ActionInput): Promise<string | null> {
     if (game.phase !== 'answering') return 'Answers are closed right now.';
     if (!game.getPlayer(input.userId)) return "You're not in this game, so you can't answer. You can still watch!";
-    await this.deps.api.views.open({
-      trigger_id: input.triggerId,
-      view: answerModal({
-        gameId: game.id,
-        round: game.roundNumber,
-        letters: game.currentLetters(),
-        currentAnswer: game.currentAnswer(input.userId),
-        maxLength: game.settings.maxAnswerLength,
-      }),
-    });
+    const messages = this.session?.messages;
+    if (!messages) return GAME_OVER;
+    const opened = await this.deps.api.views.open({ trigger_id: input.triggerId, view: messages.answerForm(input.userId) });
+    if (opened.view?.id) messages.trackAnswerForm(opened.view.id, input.userId);
     return null;
   }
 }

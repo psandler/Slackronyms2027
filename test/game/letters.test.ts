@@ -20,8 +20,14 @@ describe('checkAnswer', () => {
   const TBS = ['T', 'B', 'S'];
   const check = (text: string, letters = TBS) => checkAnswer(letters, text, 200);
 
-  it('accepts a matching answer, case-insensitively', () => {
-    expect(check('tacos Before sunrise')).toEqual({ ok: true, text: 'tacos Before sunrise' });
+  it('accepts a matching answer, case-insensitively, and capitalizes every word', () => {
+    expect(check('tacos Before sunrise')).toEqual({ ok: true, text: 'Tacos Before Sunrise' });
+  });
+
+  it('capitalizes only the first letter of each word, after any leading punctuation', () => {
+    expect(check('"tacos" (before) éclairs...', ['T', 'B', 'E'])).toEqual({ ok: true, text: '"Tacos" (Before) Éclairs...' });
+    expect(check("TACOS bigMac mcDonald's", ['T', 'B', 'M'])).toEqual({ ok: true, text: "TACOS BigMac McDonald's" });
+    expect(check('tacos & beans - salsa')).toEqual({ ok: true, text: 'Tacos & Beans - Salsa' });
   });
 
   it('trims and collapses whitespace', () => {

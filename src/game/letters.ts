@@ -33,7 +33,18 @@ export function checkAnswer(letters: readonly string[], raw: string, maxLength: 
     }
   }
 
-  return { ok: true, text };
+  return { ok: true, text: capitalizeWords(text) };
+}
+
+/**
+ * Capitalizes the first letter of every word and leaves the rest as typed, so
+ * "nasa rocks" becomes "Nasa Rocks" but "NASA" and "McDonald's" stay as they are.
+ */
+export function capitalizeWords(text: string): string {
+  return text
+    .split(' ')
+    .map((token) => token.replace(/\p{L}/u, (letter) => letter.toUpperCase()))
+    .join(' ');
 }
 
 function firstLetter(word: string): string | undefined {

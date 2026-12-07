@@ -18,13 +18,13 @@ npm install
 npm run dev     # restarts when files change
 ```
 
-Then type `/acro start` in a channel. In a private channel, first invite the app with `/invite @Slackronyms`.
+Then type `/acro start` in a channel. In a private channel, first invite the app with `/invite @Slackronyms`. The whole game plays out in one message, the game board, which updates in place; round results and bot comments collect in its thread. A quiet channel works best.
 
 To try it alone: click **Join**, add two bots from the **Add a bot** menu, then click **Start**. A game with only bots also works as a quick demo.
 
 ## LLM bots (optional)
 
-Bots are funnier with a local LLM. Each bot has a persona, writes 5 drafts and picks its best, and explains its vote in the results thread. Without an LLM, bots use a word list.
+Bots are funnier with a local LLM. Each bot has a persona, writes 5 drafts and picks its best, and explains its vote in the board's thread. Without an LLM, bots use a word list.
 
 1. Run an OpenAI-compatible server. LM Studio works: download a model, then start its server (`lms server start`, at `http://localhost:1234/v1`). Qwen3.5 9B tested best on an 8 GB GPU; compare models with `npm run bench:llm` and prompt styles with `npm run llm:prompts`.
 2. Add `LLM_BASE_URL`, `LLM_MODEL` and `LLM_NO_THINK` to `.env` (see `.env.example`). Set `LLM_NO_THINK=true` for models that think by default, such as Qwen3.5.

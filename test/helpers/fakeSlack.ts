@@ -20,6 +20,9 @@ export function createFakeSlack() {
   const posted: PostedMessage[] = [];
   const updates: PostedMessage[] = [];
   const views: ModalView[] = [];
+  const viewUpdates: { view_id: string; view: ModalView }[] = [];
+  /** Views the user has closed: updating one fails, as in Slack. */
+  const closedViews = new Set<string>();
 
   const api = {
     chat: {
@@ -40,6 +43,11 @@ export function createFakeSlack() {
     views: {
       open: vi.fn(async ({ view }: { trigger_id: string; view: ModalView }) => {
         views.push(view);
+        return { view: { id: `V${views.length}` } };
+      }),
+      update: vi.fn(async (args: { view_id: string; view: ModalView }) => {
+        if (closedViews.has(args.view_id)) throw Object.assign(new Error('not_found'), { data: { error: 'not_found' } });
+        viewUpdates.push(args);
         return {};
       }),
     },
@@ -59,7 +67,7 @@ export function createFakeSlack() {
     return found;
   };
 
-  return { api, posted, updates, views, current, find };
+  return { api, posted, updates, views, viewUpdates, closedViews, current, find };
 }
 
 /** Whether a message's blocks contain the text anywhere. */

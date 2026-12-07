@@ -24,7 +24,7 @@ export class LlmBrain implements BotBrain {
     this.drafts = options.drafts ?? 5;
   }
 
-  async answer({ persona, letters }: AnswerRequest): Promise<string> {
+  async answer({ persona, letters }: AnswerRequest): Promise<string[]> {
     const system = playerSystem(persona);
     const draftSchema = {
       type: 'object',
@@ -48,7 +48,7 @@ export class LlmBrain implements BotBrain {
       .map((a) => a.trim())
       .filter((a) => isCleanBotAnswer(letters, a));
     if (clean.length === 0) throw new Error(`No clean drafts for ${showLetters(letters)}: ${drafted.slice(0, 200)}`);
-    if (clean.length === 1) return clean[0]!;
+    if (clean.length === 1) return clean;
 
     const order = shuffle(this.options.random, clean);
     const choice = await this.pickNumber(
@@ -56,7 +56,9 @@ export class LlmBrain implements BotBrain {
       `Letters: ${showLetters(letters)}\nYour drafts:\n${numbered(order)}\nWhich draft is funniest? Reply as JSON.`,
       order.length,
     );
-    return order[choice - 1] ?? order[0]!;
+    // The favorite first; the other drafts are spares in case another player already wrote it.
+    const best = order[choice - 1] ?? order[0]!;
+    return [best, ...order.filter((a) => a !== best)];
   }
 
   async vote({ persona, letters, ballot }: VoteRequest): Promise<VoteDecision> {

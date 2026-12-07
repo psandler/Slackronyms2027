@@ -175,24 +175,44 @@ describe('SlackController: playing a game', () => {
     return t;
   }
 
-  it('closes the lobby and posts the round with a Submit button', async () => {
+  /** The board: the one channel message the whole game is shown in. */
+  const board = (t: ReturnType<typeof setup>) => t.slack.current('ts1');
+
+  it('turns the lobby board into the round, with a Submit button and the scores', async () => {
     const t = await startedGame();
-    expect(buttonIds(t.slack.current('ts1'))).toEqual([]);
-    const round = t.slack.find('Round 1 of 3');
-    expect(buttonIds(round)).toEqual([ACTION.answer]);
-    expect(contains(round, t.game().currentLetters().join('  '))).toBe(true);
-    expect(contains(round, '60s')).toBe(true);
+    expect(t.slack.posted.filter((p) => !p.thread_ts)).toHaveLength(1); // nothing new in the channel
+    expect(buttonIds(board(t))).toEqual([ACTION.answer]);
+    expect(contains(board(t), 'Round 1 of 3')).toBe(true);
+    expect(contains(board(t), t.game().currentLetters().join('  '))).toBe(true);
+    expect(contains(board(t), '60s')).toBe(true);
+    expect(contains(board(t), '*Scores:*')).toBe(true);
+    expect(board(t).blocks.at(-1)?.type).toBe('actions'); // what to do now is always last
+  });
+
+  it('keeps the last round above the current action, and the vote buttons last', async () => {
+    const t = await startedGame();
+    t.controller.submitAnswer({ userId: HOST, privateMetadata: t.answerMeta(), text: t.validAnswer() });
+    t.scheduler.advance(0); // the host has answered, so the bots answer at once, which closes answering
+    await t.settle();
+    const votingBlocks = board(t).blocks;
+    expect(JSON.stringify(votingBlocks.at(-1))).toContain(ACTION.vote);
+    expect(JSON.stringify(votingBlocks.at(0))).not.toContain(ACTION.vote);
+
+    t.scheduler.advance(40_000); // voting times out (the host doesn't vote), results show, round 2 starts
+    await t.settle();
+    const text = JSON.stringify(board(t).blocks);
+    expect(text.indexOf('Last round (1:')).toBeLessThan(text.indexOf('Round 2 of 3'));
+    expect(board(t).blocks.at(-1)?.type).toBe('actions');
   });
 
   it('refreshes the countdown every 10 seconds', async () => {
     const t = await startedGame();
-    const round = t.slack.find('Round 1 of 3');
     // Keep the bots from closing the round early: answer for nobody, just watch the clock.
     t.scheduler.advance(2_000);
     await t.settle();
     t.scheduler.advance(8_000);
     await t.settle();
-    expect(contains(t.slack.current(round.ts), '50s')).toBe(true);
+    expect(contains(board(t), '50s')).toBe(true);
   });
 
   it('opens the answer form, prefilled with the current answer on a second visit', async () => {
@@ -207,6 +227,42 @@ describe('SlackController: playing a game', () => {
     expect(JSON.stringify(t.slack.views.at(-1))).toContain(`"initial_value":"${t.validAnswer()}"`);
   });
 
+  it('keeps the countdown on an open answer form up to date, and marks it closed when answering ends', async () => {
+    const t = await startedGame();
+    await t.click(ACTION.answer, HOST);
+    expect(contains(t.slack.views[0]!, '*60s* left')).toBe(true);
+    const updatesOf = (id: string) => t.slack.viewUpdates.filter((u) => u.view_id === id);
+
+    t.scheduler.advance(10_000);
+    await t.settle();
+    expect(contains(updatesOf('V1').at(-1)!.view, '*50s* left')).toBe(true);
+
+    // The player closes it; Slack refuses the next update, and the app stops trying.
+    t.slack.closedViews.add('V1');
+    t.scheduler.advance(10_000);
+    await t.settle();
+    await t.click(ACTION.answer, HOST); // V2
+    t.scheduler.advance(10_000);
+    await t.settle();
+    expect(updatesOf('V1')).toHaveLength(1);
+    expect(contains(updatesOf('V2').at(-1)!.view, '*30s* left')).toBe(true);
+
+    t.scheduler.advance(30_000); // time's up
+    await t.settle();
+    expect(contains(updatesOf('V2').at(-1)!.view, 'Answers are closed')).toBe(true);
+  });
+
+  it('stops updating an answer form once its answer is submitted, or when told it was closed', async () => {
+    const t = await startedGame();
+    await t.click(ACTION.answer, HOST); // V1
+    await t.click(ACTION.answer, HOST); // V2
+    expect(t.controller.submitAnswer({ userId: HOST, viewId: 'V1', privateMetadata: t.answerMeta(), text: t.validAnswer() })).toBeNull();
+    t.controller.answerFormClosed('V2');
+    t.scheduler.advance(10_000);
+    await t.settle();
+    expect(t.slack.viewUpdates).toHaveLength(0);
+  });
+
   it("won't open the answer form for someone who isn't playing", async () => {
     const t = await startedGame();
     expect(await t.click(ACTION.answer, 'U_WATCHER')).toContain("You're not in this game");
@@ -218,7 +274,7 @@ describe('SlackController: playing a game', () => {
     expect(t.controller.submitAnswer({ userId: HOST, privateMetadata: t.answerMeta(), text: 'nope' })).toMatch(/^You need 3 words/);
     expect(t.controller.submitAnswer({ userId: HOST, privateMetadata: t.answerMeta(), text: t.validAnswer() })).toBeNull();
     await t.settle();
-    expect(contains(t.slack.current(t.slack.find('Round 1 of 3').ts), 'Answered:* Display U_HOST')).toBe(true);
+    expect(contains(board(t), 'Answered:* Display U_HOST')).toBe(true);
   });
 
   it('refuses an answer from a form left open after the round closed', async () => {
@@ -228,27 +284,35 @@ describe('SlackController: playing a game', () => {
     expect(t.controller.submitAnswer({ userId: HOST, privateMetadata: meta, text: t.validAnswer() })).toBe('That round has closed.');
   });
 
-  it('runs voting through the ballot buttons and posts results', async () => {
+  it('runs voting on the board, then shows the results there and in its thread', async () => {
     const t = await startedGame();
     t.controller.submitAnswer({ userId: HOST, privateMetadata: t.answerMeta(), text: t.validAnswer() });
-    t.scheduler.advance(15_000); // bots answer within 15 s, which closes answering
+    t.scheduler.advance(0); // the host has answered, so the bots answer at once, which closes answering
     await t.settle();
 
-    const ballot = t.slack.find('Round 1 vote');
-    expect(buttonIds(ballot)).toEqual([ACTION.vote, ACTION.vote, ACTION.vote]);
-    expect(buttonIds(t.slack.current(t.slack.find('Round 1 of 3').ts))).toEqual([]); // round message closed
+    expect(contains(board(t), 'Round 1 vote')).toBe(true);
+    expect(buttonIds(board(t))).toEqual([ACTION.vote, ACTION.vote, ACTION.vote]);
 
     const own = t.game().ownBallotId(HOST)!;
     expect(await t.click(ACTION.vote, HOST, own)).toBe("You can't vote for your own answer.");
     const other = ['r1-1', 'r1-2', 'r1-3'].find((id) => id !== own)!;
-    expect(await t.click(ACTION.vote, HOST, other)).toMatch(/^Your vote for “.+” is in\./);
+    expect(await t.click(ACTION.vote, HOST, other)).toBeNull(); // no private message: it would sit below the board
 
-    t.scheduler.advance(10_000); // bots vote within 10 s, which closes voting
+    t.scheduler.advance(0); // the host has voted, so the bots vote at once, which closes voting
     await t.settle();
-    expect(buttonIds(t.slack.current(ballot.ts))).toEqual([]);
+    // The results are on the board for the pause between rounds, and stay in its thread.
+    expect(contains(board(t), 'Scores after round 1 of 3')).toBe(true);
+    expect(buttonIds(board(t))).toEqual([]);
     const results = t.slack.find('Round 1 results');
-    expect(contains(results, 'Scores after round 1 of 3')).toBe(true);
+    expect(results.thread_ts).toBe('ts1');
     expect(contains(results, 'Display U_HOST')).toBe(true);
+
+    // During the next round, the board still shows how the last one went.
+    t.scheduler.advance(10_000);
+    await t.settle();
+    expect(contains(board(t), 'Round 2 of 3')).toBe(true);
+    expect(contains(board(t), 'Last round (1:')).toBe(true);
+    expect(t.slack.posted.filter((p) => !p.thread_ts)).toHaveLength(1);
   });
 
   it('plays to the end and announces the winner', async () => {
@@ -257,9 +321,11 @@ describe('SlackController: playing a game', () => {
     t.scheduler.runAll();
     await t.settle();
     expect(t.manager.current).toBeNull();
+    expect(contains(board(t), 'Game over!')).toBe(true);
+    expect(contains(board(t), 'Final scores')).toBe(true);
     const over = t.slack.posted.at(-1)!;
+    expect(over).toMatchObject({ thread_ts: 'ts1', reply_broadcast: true }); // in the channel too
     expect(contains(over, 'Game over!')).toBe(true);
-    expect(contains(over, 'Final scores')).toBe(true);
     expect(t.slack.posted.filter((p) => contains(p, 'results:'))).toHaveLength(3);
     expect(t.errors).toEqual([]);
   });
@@ -274,7 +340,7 @@ describe('SlackController: playing a game', () => {
     await t.start();
     for (const persona of ['granny', 'sports', 'drama']) await t.click(ACTION.addBot, HOST, persona);
     await t.click(ACTION.start, HOST);
-    t.scheduler.advance(30_000); // bots answer, then vote
+    t.scheduler.advance(0); // with no humans to wait for, bots answer and vote at once
     await t.settle();
   }
 
@@ -283,7 +349,7 @@ describe('SlackController: playing a game', () => {
     await personaRound(t);
     const results = t.slack.find('Round 1 results');
     expect(contains(results, '3 bots explained their votes in the thread.')).toBe(true);
-    const replies = t.slack.posted.filter((p) => p.thread_ts === results.ts);
+    const replies = t.slack.posted.filter((p) => p.thread_ts === 'ts1' && p !== results);
     expect(replies).toHaveLength(3);
     const granny = replies.find((r) => r.username === 'Granny Byte')!;
     expect(granny.icon_emoji).toBe(':yarn:');
@@ -298,19 +364,19 @@ describe('SlackController: playing a game', () => {
       return post(args);
     });
     await personaRound(t);
-    const replies = t.slack.posted.filter((p) => p.thread_ts !== undefined);
+    const replies = t.slack.posted.filter((p) => p.thread_ts !== undefined && !contains(p, 'results:'));
     expect(replies).toHaveLength(3);
     expect(replies.some((r) => /^\*🧶 Granny Byte\* voted for \*“/.test(r.text))).toBe(true);
     expect(t.slack.api.chat.postMessage.mock.calls.filter(([a]) => a.username)).toHaveLength(1); // only tried once
     expect(t.errors).toEqual([]);
   });
 
-  it('posts a stop message mid-game and closes the open round', async () => {
+  it('shows the stop on the board mid-game, with no buttons left', async () => {
     const t = await startedGame();
     expect(await t.controller.command({ userId: HOST, userName: 'h', channelId: CHANNEL, text: 'stop' })).toBeNull();
     await t.settle();
-    expect(contains(t.slack.posted.at(-1)!, 'Display U_HOST stopped the game.')).toBe(true);
-    expect(buttonIds(t.slack.current(t.slack.find('Round 1 of 3').ts))).toEqual([]);
+    expect(contains(board(t), 'Display U_HOST stopped the game.')).toBe(true);
+    expect(buttonIds(board(t))).toEqual([]);
     expect(t.scheduler.pending).toBe(0);
   });
 });

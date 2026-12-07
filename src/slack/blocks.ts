@@ -41,7 +41,7 @@ export interface LobbyView {
   players: readonly PlayerView[];
   minPlayers: number;
   maxPlayers: number;
-  state: 'open' | 'started' | 'cancelled';
+  state: 'open' | 'cancelled';
   /** Bots the host can still add. */
   availableBots: readonly { id: string; label: string }[];
 }
@@ -54,11 +54,9 @@ export function lobbyMessage(view: LobbyView): Rendered {
   const seated = `*Players (${players.length}/${maxPlayers}):* ${nameList(players.map((p) => (p.isBot ? `${p.name} (bot)` : p.name)))}`;
   const intro = `🔤 *Slackronyms!* Hosted by ${escape(view.hostName)}.`;
 
-  if (view.state === 'cancelled') {
-    return { text: 'Slackronyms lobby cancelled.', blocks: [section(`${intro}\nThe host cancelled this game.`)] };
-  }
-  if (view.state === 'started') {
-    return { text: 'Slackronyms has started.', blocks: [section(`${intro}\n${seated}`), context('The game is under way. Good luck!')] };
+  if (view.state !== 'open') {
+    return { text: 'Slackronyms lobby cancelled.', blocks: [section(`${intro}
+The host cancelled this game.`)] };
   }
 
   const value = encodeValue(view.gameId);
@@ -66,7 +64,13 @@ export function lobbyMessage(view: LobbyView): Rendered {
   return {
     text: `Slackronyms lobby is open, hosted by ${view.hostName}. Click Join to play.`,
     blocks: [
-      section(`${intro} Click *Join* to play.\n${seated}`),
+      section(`${intro} Click *Join* to play.
+${seated}`),
+      context(
+        need > 0
+          ? `Needs ${plural(need, 'more player')} to start. Only the host can add bots, start or cancel.`
+          : 'Ready when the host is. Only the host can add bots, start or cancel.',
+      ),
       {
         type: 'actions',
         elements: [
@@ -77,11 +81,6 @@ export function lobbyMessage(view: LobbyView): Rendered {
           { type: 'button', action_id: ACTION.cancel, text: plain('Cancel'), value, style: 'danger' },
         ],
       },
-      context(
-        need > 0
-          ? `Needs ${plural(need, 'more player')} to start. Only the host can add bots, start or cancel.`
-          : 'Ready when the host is. Only the host can add bots, start or cancel.',
-      ),
     ],
   };
 }
@@ -113,6 +112,7 @@ export function roundMessage(view: RoundView): Rendered {
     section(`*Round ${view.round} of ${view.totalRounds}.* Write a phrase whose words start with these letters, in order:`),
     header(lettersText(view.letters)),
     section(countdown(view.secondsLeft, 'Answers are closed.', view.closed)),
+    context(`*Answered:* ${nameList(view.answeredNames)}`),
   ];
   if (!view.closed) {
     blocks.push({
@@ -122,7 +122,6 @@ export function roundMessage(view: RoundView): Rendered {
       ],
     });
   }
-  blocks.push(context(`*Answered:* ${nameList(view.answeredNames)}`));
   return { text: `Round ${view.round}: ${view.letters.join(' ')}`, blocks };
 }
 
@@ -143,6 +142,8 @@ export function ballotMessage(view: BallotView): Rendered {
     section(
       `🗳️ *Round ${view.round} vote: ${view.letters.join(' ')}.* Pick your favorite. You can't vote for your own, and you can change your vote until time runs out.`,
     ),
+    section(countdown(view.secondsLeft, 'Voting is closed.', view.closed)),
+    context(`*Voted:* ${nameList(view.votedNames)}`),
   ];
   view.ballot.forEach((entry, i) => {
     const text = `*${i + 1}.* ${escape(entry.text)}`;
@@ -157,8 +158,6 @@ export function ballotMessage(view: BallotView): Rendered {
           },
     );
   });
-  blocks.push(section(countdown(view.secondsLeft, 'Voting is closed.', view.closed)));
-  blocks.push(context(`*Voted:* ${nameList(view.votedNames)}`));
   return { text: `Round ${view.round}: time to vote`, blocks };
 }
 
@@ -238,6 +237,57 @@ export function cancelledMessage(byName: string): Rendered {
   return { text: 'Slackronyms game stopped.', blocks: [section(`🛑 ${escape(byName)} stopped the game. No points were awarded.`)] };
 }
 
+// ---- The board ----
+
+/** The previous round, shown on the board while the next one is played. */
+export interface LastRound {
+  round: number;
+  letters: readonly string[];
+  score: RoundScore;
+}
+
+export interface BoardView {
+  hostName: string;
+  /** What's happening now: the lobby, a round, a vote, results or the end. */
+  main: Rendered;
+  /** Shown above the main part when set (not with results, which carry their own). */
+  lastRound?: LastRound | undefined;
+  standings?: readonly Standing[] | undefined;
+  nameOf: (id: string) => string;
+}
+
+/**
+ * The game board: the one channel message that shows the whole game, updated in place from
+ * lobby to final scores. Round results and bot comments also go in its thread, as a record.
+ */
+export function boardMessage(view: BoardView): Rendered {
+  // What happened so far on top; what to do now at the bottom, where the eye lands.
+  const blocks: Block[] = [];
+  if (view.lastRound) blocks.push(section(lastRoundText(view.lastRound, view.nameOf)));
+  if (view.standings?.length) blocks.push(context(`*Scores:* ${scoreLine(view.standings)}`));
+  if (blocks.length) blocks.push({ type: 'divider' });
+  blocks.push(...view.main.blocks);
+  return { text: view.main.text, blocks };
+}
+
+function lastRoundText({ round, letters, score }: LastRound, nameOf: (id: string) => string): string {
+  const lines = score.answers.map((a) => {
+    const mark = a.isWinner ? '🏆 ' : '';
+    return `${mark}${escape(a.text)} · _${escape(nameOf(a.authorId))}_ · ${plural(a.points, 'pt')}`;
+  });
+  return [`*Last round (${round}: ${letters.join(' ')})*`, ...lines].join('\n');
+}
+
+/** All standings on one line, for the bottom of the board. */
+function scoreLine(standings: readonly Standing[]): string {
+  return standings
+    .map((s) => {
+      const rank = standings.findIndex((o) => o.score === s.score);
+      return `${MEDALS[rank] ?? `${rank + 1}.`} ${escape(s.name)} *${s.score}*`;
+    })
+    .join('  ·  ');
+}
+
 // ---- Answer form ----
 
 export interface AnswerModalInput {
@@ -246,10 +296,16 @@ export interface AnswerModalInput {
   letters: readonly string[];
   currentAnswer: string | undefined;
   maxLength: number;
+  secondsLeft: number;
+  /** Answering is over; the form stays open only until the player closes it. */
+  closed?: boolean;
 }
 
 export function answerModal(input: AnswerModalInput): ModalView {
-  const blocks: Block[] = [section(`*Round ${input.round} letters:* ${input.letters.join(' ')}`)];
+  const blocks: Block[] = [
+    section(`*Round ${input.round} letters:* ${input.letters.join(' ')}`),
+    context(countdown(input.secondsLeft, '🔒 Answers are closed.', input.closed ?? false)),
+  ];
   if (input.currentAnswer) {
     blocks.push(context(`Your current answer: *${escape(input.currentAnswer)}*. Submitting again replaces it.`));
   }
@@ -272,6 +328,8 @@ export function answerModal(input: AnswerModalInput): ModalView {
     title: plain('Slackronyms'),
     submit: plain('Submit'),
     close: plain('Cancel'),
+    // So the app hears when the form is closed, and stops updating its countdown.
+    notify_on_close: true,
     blocks,
   };
 }

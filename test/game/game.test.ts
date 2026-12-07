@@ -83,6 +83,17 @@ describe('Game rounds', () => {
     expect(last('answerAccepted')).toMatchObject({ playerId: 'A', replaced: true, answeredIds: ['A'] });
   });
 
+  it('rejects an answer someone else already wrote, ignoring case, punctuation and spacing', () => {
+    const { game, startWith, validAnswer } = createHarness();
+    startWith(['A', 'B', 'C']);
+    expectOk(game.submitAnswer('A', validAnswer('x')));
+    const copy = `  ${validAnswer('x').toUpperCase().replace(' ', ',   ')}!`;
+    expect(game.submitAnswer('B', copy)).toEqual({ ok: false, error: 'Someone already wrote that one! Change at least one word.' });
+    expectOk(game.submitAnswer('B', validAnswer('y')));
+    expectOk(game.submitAnswer('A', validAnswer('x'))); // resubmitting your own answer is fine
+    expect(game.currentAnswer('B')).toBe(validAnswer('y'));
+  });
+
   it('closes answering early once every player has answered', () => {
     const { game, startWith, validAnswer, last, scheduler } = createHarness();
     startWith(['A', 'B', 'C']);
@@ -113,7 +124,7 @@ describe('Game rounds', () => {
     scheduler.advance(60_000);
     expect(last('roundSkipped').round).toBe(1);
     expect(game.phase).toBe('intermission');
-    scheduler.advance(5_000);
+    scheduler.advance(10_000);
     expect(last('roundStarted').round).toBe(2);
   });
 
@@ -180,8 +191,8 @@ describe('Game rounds', () => {
 
     const rounds = all('roundStarted');
     expect(rounds.map((r) => r.letters.length)).toEqual([3, 4, 5]);
-    // starts: 0; then +60s answer +5s pause; then +70s +5s
-    expect(rounds.map((r) => r.endsAt)).toEqual([60_000, 65_000 + 70_000, 65_000 + 75_000 + 80_000]);
+    // starts: 0; then +60s answer +10s pause; then +70s +10s
+    expect(rounds.map((r) => r.endsAt)).toEqual([60_000, 70_000 + 70_000, 70_000 + 80_000 + 80_000]);
     expect(game.phase).toBe('finished');
     expect(last('gameOver').winnerIds.sort()).toEqual(['A', 'B', 'C']); // all tied at 0
     expect(scheduler.pending).toBe(0);
@@ -196,7 +207,7 @@ describe('Game rounds', () => {
       h.game.vote('A', h.game.ownBallotId('B') ?? '');
       h.game.vote('B', aId);
       h.game.vote('C', aId);
-      h.scheduler.advance(5_000);
+      h.scheduler.advance(10_000);
     }
     const over = h.last('gameOver');
     expect(over.winnerIds).toEqual(['A']);

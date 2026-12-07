@@ -55,7 +55,7 @@ function fakeClient(replies: { drafts?: string[]; judge?: number; vote?: { choic
 const ballotLetters = ['B', 'U', 'E', 'I'];
 
 describe('LlmBrain', () => {
-  it('writes drafts in the persona’s style, drops unclean ones, and returns the one it judges funniest', async () => {
+  it('writes drafts in the persona’s style, drops unclean ones, and puts the one it judges funniest first', async () => {
     const { client, calls } = fakeClient({
       drafts: ['Bears Use Eucalyptus Ice', 'BearsUse Evil Inventions Ice', 'Bold Ursus Eats Ice!', 'nope'],
       judge: 2,
@@ -67,12 +67,12 @@ describe('LlmBrain', () => {
     expect(calls[0]!.system).toContain('you are a wholesome grandma');
     const judged = calls[1]!.user.split('\n').filter((l) => /^\d\. /.test(l)).map((l) => l.slice(3));
     expect([...judged].sort()).toEqual(['Bears Use Eucalyptus Ice', 'Bold Ursus Eats Ice!']);
-    expect(answer).toBe(judged[1]); // the judge picked draft number 2
+    expect(answer).toEqual([judged[1], judged[0]]); // the judge picked draft 2; the other is a spare
   });
 
   it('skips judging when only one draft is clean, and throws when none are', async () => {
     const one = new LlmBrain({ client: fakeClient({ drafts: ['Bears Use Eucalyptus Ice', 'junk'] }).client, model: 'm', random: seededRandom(1) });
-    expect(await one.answer({ botId: 'b', persona: undefined, letters: ballotLetters })).toBe('Bears Use Eucalyptus Ice');
+    expect(await one.answer({ botId: 'b', persona: undefined, letters: ballotLetters })).toEqual(['Bears Use Eucalyptus Ice']);
 
     const none = new LlmBrain({ client: fakeClient({ drafts: ['BearsUseEucalyptus I x y'] }).client, model: 'm', random: seededRandom(1) });
     await expect(none.answer({ botId: 'b', persona: undefined, letters: ballotLetters })).rejects.toThrow(/No clean drafts/);

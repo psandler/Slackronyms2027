@@ -36,18 +36,18 @@ It's a hobby prototype:
 
 - **Starting a lobby.** `/acro start` opens a lobby in the current channel. If a game is already running anywhere, the command is refused with a message that says where it's running.
 - **The host doesn't automatically join.** The host has to click Join like everyone else. So a host can fill all 8 seats with bots and just watch a demo game.
-- **The lobby message updates in place.** It shows the seated players and these buttons:
+- **The lobby is the first view of the game board** (section 9), updated in place. It shows the seated players and these buttons:
   - **Join:** anyone can click it. It's refused if the game is full or you're already seated.
   - **Leave:** you leave the lobby. It only works before the game starts.
   - **Add a bot:** host only. A menu lists every bot persona not yet seated (section 8), plus "Surprise me" for a random one. It's hidden once the game is full.
   - **Start:** host only. It only works once 3 or more players are seated.
   - **Cancel:** host only. It ends the lobby.
-- **The host stops a game** with `/acro stop`, during the lobby or mid-game. Nobody gets points, and a short message is posted.
+- **The host stops a game** with `/acro stop`, during the lobby or mid-game. Nobody gets points, and the board says the game was stopped.
 - **Players can't join after the game has started.** Mid-game leaving or quitting is deferred.
 
 ## 4. Round flow
 
-Each round runs **Letters → Answering → Voting → Results**. The next round starts automatically after a short pause, which is **5 seconds (proposed)**.
+Each round runs **Letters → Answering → Voting → Results**. The next round starts automatically after a short pause, which is **10 seconds**, long enough to read the results on the board.
 
 ### 4.1 Letters
 
@@ -57,23 +57,26 @@ Each round runs **Letters → Answering → Voting → Results**. The next round
 
 ### 4.2 Answering
 
-- **The round message** shows the letters in large text, a countdown, and a **Submit answer** button. The button opens a pop-up form, so answers never appear in the channel.
+- **The board, during answering,** shows the letters in large text, a countdown, and a **Submit answer** button. The button opens a pop-up form, so answers never appear in the channel.
+- **The form shows the time left too,** refreshed along with the board (about every 10 seconds, and at 5 seconds left). When answering ends, an open form says answers are closed.
 - **The countdown text is refreshed** about every 10 seconds, and again at 5 seconds left.
 - **How an answer is checked:**
   - The answer is trimmed and split on whitespace. Only pieces that contain a letter count as words, so `Tacos & Beans` is two words.
   - The word count must equal the letter count.
   - The first letter of word *i* must match letter *i*. Matching ignores case and ignores leading punctuation, so `"Tacos` counts as starting with T.
   - Answers are limited to 200 characters.
+  - **No duplicates.** An answer that matches one another player already submitted this round is rejected with "Someone already wrote that one! Change at least one word." Matching ignores capitalization, punctuation and spacing. The first player to submit keeps it, so every ballot entry is different.
+  - **An accepted answer is shown with every word capitalized.** The first letter of each word is made a capital; the rest stays as typed, so `nasa rocks` becomes `Nasa Rocks` and `NASA` or `McDonald's` are unchanged.
 - **A rejected answer** keeps the form open and shows an error on the input that says which word failed.
 - **Players can resubmit until time runs out.** The last accepted answer counts. Its submission time is the time of that last accepted answer, which matters for the speed bonus.
 - **Only seated players can submit.**
-- **The round message shows who has answered** (name, but not the answer).
-- **Answering ends** when the timer runs out, or early once every seated player, bots included, has answered **(proposed)**. Bots answer within a few seconds (section 8), so they don't hold the round up.
+- **The board shows who has answered** (name, but not the answer).
+- **Answering ends** when the timer runs out, or early once every seated player, bots included, has answered **(proposed)**. Bots never hold the round up: once every human has answered, any bot still waiting answers at once (section 8).
 - **If nobody answered,** the round is skipped and counts as played.
 
 ### 4.3 Voting
 
-- **The ballot is shown without names.** All answers are listed in random order, one message per round, with one vote button per answer.
+- **The ballot is shown without names.** All answers are listed in random order on the board, with one vote button per answer.
 - **Only seated players can vote.** That includes players who didn't answer.
 - **You can't vote for your own answer.** Trying it gets a private error message, and the vote isn't recorded.
 - **Players can change their vote until time runs out.** The last vote counts.
@@ -82,10 +85,10 @@ Each round runs **Letters → Answering → Voting → Results**. The next round
 
 ### 4.4 Results
 
-- One results message is posted. It lists every answer with its author, the number of votes, and the points earned, broken down by type.
+- **The results replace the ballot on the board** for the pause before the next round, and are also posted in the board's thread, as a record. They list every answer with its author, the number of votes, and the points earned, broken down by type.
 - **Results are ordered** by points, then by votes.
-- **The running scoreboard** is posted with the results, or included in the same message.
-- **Vote comments.** Bots explain their votes. Once the results are out, each comment is posted as a reply in the results message's thread, under the bot's persona name and emoji icon, naming the answer it voted for. The results message says how many bots commented. Comments are never shown during voting, so they can't sway anyone. (The engine accepts a comment from any voter, but only bots leave one for now.)
+- **The running scoreboard** is part of the results. While a round or vote is running, the board shows the scores on one line at the bottom, and during answering it also shows the last round's answers, authors and points, so results don't vanish when the next round starts.
+- **Vote comments.** Bots explain their votes. Once the results are out, each comment is posted as a reply in the board's thread, after that round's results, under the bot's persona name and emoji icon, naming the answer it voted for. The results say how many bots commented. Comments are never shown during voting, so they can't sway anyone. (The engine accepts a comment from any voter, but only bots leave one for now.)
 
 ## 5. Timers
 
@@ -93,7 +96,7 @@ Each round runs **Letters → Answering → Voting → Results**. The next round
 |---|---|
 | Answering | 60 s + 10 s per letter beyond 3, so 60 / 70 / 80 s **(proposed)** |
 | Voting | 30 s **(proposed)** |
-| Pause between rounds | 5 s **(proposed)** |
+| Pause between rounds | 10 s |
 | Lobby timeout | None in v1 |
 
 All timer values are settings in one config module, not values scattered through the code.
@@ -123,7 +126,7 @@ Worked example (4-letter round, every author voted):
 
 ## 7. End of game
 
-- After the last round, the final scoreboard is posted with a winner announcement.
+- After the last round, the board shows the final scoreboard with a winner announcement. The same announcement is posted in the board's thread and also sent to the channel, so people notice the game ended.
 - **The winner** is the player with the highest total.
 - **Ties produce co-winners (proposed).**
 - The game is then over, and `/acro start` can open a new lobby.
@@ -145,12 +148,13 @@ Worked example (4-letter round, every author voted):
 
   Personas are defined in `src/game/personas.ts`. Past the 8th bot (only possible if the player cap is raised), bots get plain names like "🤖 Gizmo".
 - **Bots are LLM bots when a local model is configured** (`LLM_BASE_URL` in `.env`, an OpenAI-compatible server such as LM Studio). Without one, they use the word list.
-  - **Answering ("best of 5").** The bot writes 5 drafts in its persona's style, with each word's first letter enforced, then picks its funniest. The prompt includes example answers and asks for a phrase that makes sense, like a headline or a tiny story.
+  - **Answering ("best of 5").** The bot writes 5 drafts in its persona's style, with each word's first letter enforced, then picks its funniest. The other clean drafts are kept as spares: if another player already wrote the favorite (section 4.2), the bot submits its next draft, and if every draft is taken, a word-list answer. The prompt includes example answers and asks for a phrase that makes sense, like a headline or a tiny story.
   - **Bot answers must use real-looking words.** Each word has to be lowercase after its first letter, with no hyphens and at most 13 letters, so a bot can't glue words together ("VIPsjumpingyarn puzzlesjoyfully"). Drafts that break the rule are dropped. Human answers aren't held to this rule yet (see section 10).
   - **Voting.** Each bot sees the ballot in its own random order (so a model's lean toward the first entry evens out), picks the funniest in character, and gives a one-sentence reason (section 4.4).
   - **Fallback.** If the model fails, returns something unusable or takes longer than 20 s, that bot uses the word list for that answer or vote. A game never stalls on the LLM.
 - **Word-list bots** build answers from random words that start with the required letters, from `src/game/data/words.json` (the EFF large wordlist: 7,776 common words, which EFF screened for offensive words), and vote for a random answer that isn't their own. They don't comment.
-- **Timing.** A bot starts thinking as soon as a phase begins. It answers at a random time 3–15 s into answering, and votes at a random time 2–10 s into voting, or as soon after that as its answer is ready.
+- **Timing.** A bot starts thinking as soon as a phase begins. It answers at a random time 10–50 s into answering, spread out like people's answers so bots don't always win the speed bonus, and votes at a random time 2–10 s into voting, or as soon after that as its answer is ready.
+- **Bots don't keep people waiting.** Once every human has answered, the bots still waiting answer at once (as soon as their answer is ready), so the round moves on. The same goes for voting, counting only humans who can vote. In a game with only bots, there's nobody to wait for, so bots answer and vote as soon as they're ready.
 - **Bots always vote**, so a bot never triggers the non-voting penalty.
 - **Bots count toward early close.** Their short delays mean they rarely hold a round up for long.
 - **A game with only bots** runs on its own and closes each phase early, so it's a quick demo.
@@ -162,10 +166,12 @@ Worked example (4-letter round, every author voted):
 - **The command is `/acro`.** Its subcommands are `start`, `stop` and `help`.
 - **`/acro` on its own, or with anything other than `start` or `stop`,** shows a private help message.
 - **Everything else is buttons and pop-up forms.**
-- **Players see a private confirmation when their vote is recorded,** naming the answer they voted for. The answer form shows the player's current answer, filled in, if they open it again.
+- **A vote gets no private confirmation;** the board's "Voted:" list shows it counted. Slack always shows private ("only visible to you") messages at the very bottom of the channel, below the board, so the game sends them only for errors, which are rare. The answer form shows the player's current answer, filled in, if they open it again.
 - **People who aren't seated can watch,** but they can't answer or vote.
 - **A failed action gets a private reply** visible only to that player (Slack calls these ephemeral messages). Shared game messages are updated in place where possible, instead of posting new ones.
-- **The game posts only in its own channel.** The only thread is the bots' vote comments under each results message; running a whole game in a thread is deferred.
+- **The game board.** The whole game is shown in one channel message, posted by `/acro start` and updated in place: the lobby, each round, each vote, the results, and the final scores. Updates don't notify anyone, and chat in the channel doesn't push the game into a pile of messages. A quiet or dedicated channel works best, since the board is the latest message there.
+- **On the board, what to do now is always last,** at the bottom where the eye lands: the Join and Start buttons, the Submit button, or the answers with their Vote buttons. Everything else sits above it: the last round's results and the scores at the top, then the round's letters, countdown and who has answered or voted.
+- **The board's thread is the game's record:** each round's results (or a note that it was skipped), the bots' vote comments, and the game-over announcement, which is also sent to the channel. The game posts nothing else in the channel.
 
 **Technical design:**
 
@@ -197,6 +203,16 @@ Worked example (4-letter round, every author voted):
   - Long real words (Underestimated, Mathematically) probably need a dictionary check rather than a length cap.
 
   Until then, other players judge glued-together answers with their votes.
+- **Masked mode ("Spot the bots").** An option at start, such as `/acro start masked`; normal games stay as they are. Everyone, humans and bots alike, plays under a random alias ("Velvet Otter"), so nobody knows who wrote what, or who is a bot. Aliases go to everyone rather than human-sounding names to bots only, so no one is misled about a bot being a coworker.
+  - **The game in the game.** Before the final reveal, each human guesses which aliases are bots, and scores a point for each right guess. Then the reveal maps every alias to its player or persona.
+  - **Hiding the bots' tells:**
+    - Bots answer and vote with human-like timing, spread across most of the timer, not all in the first few seconds.
+    - The board shows a count of answers and votes, not names.
+    - Personas are toned down, or saved for the reveal.
+    - Vote comments are dropped, credited to aliases, or opened to humans as an optional comment, so comments don't mark the bots.
+    - It needs the LLM: word-list answers are easy to spot.
+    - A "surprise me" bot count (0 to 3) keeps even the host guessing.
+  - **Trade-offs.** People will still give themselves away by chatting in the channel, which is part of the fun. Anonymity can loosen the content line in a work Slack; the final reveal keeps people accountable.
 
 ## 11. Open questions
 

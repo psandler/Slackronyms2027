@@ -30,7 +30,8 @@ export interface VoteDecision {
 
 /** Decides what a bot says. Can answer at once (the word list) or take time (an LLM). */
 export interface BotBrain {
-  answer(request: AnswerRequest): MaybePromise<string>;
+  /** An answer, or several in order of preference: if one is taken by another player, the next is tried. */
+  answer(request: AnswerRequest): MaybePromise<string | readonly string[]>;
   vote(request: VoteRequest): MaybePromise<VoteDecision>;
 }
 
@@ -65,6 +66,8 @@ export interface BotDeps {
 
 const DEFAULT_THINK_TIMEOUT_MS = 20_000;
 
+const toList = (answer: string | readonly string[]): string[] => (typeof answer === 'string' ? [answer] : [...answer]);
+
 function isPromise<T>(value: MaybePromise<T>): value is Promise<T> {
   return typeof (value as Promise<T> | undefined)?.then === 'function';
 }
@@ -76,6 +79,10 @@ function isPromise<T>(value: MaybePromise<T>): value is Promise<T> {
  */
 export class BotDriver {
   private pending: Cancel[] = [];
+  /** Makes each bot that's still waiting for its moment act as soon as it's ready. */
+  private hurries: (() => void)[] = [];
+  /** The humans the bots are waiting for in this phase; once they've all acted, the bots stop waiting. */
+  private waitingFor = new Set<string>();
   private readonly unsubscribe: () => void;
   private readonly brain: BotBrain;
   private readonly fallback: BotBrain;
@@ -95,16 +102,30 @@ export class BotDriver {
         this.cancelPending();
         for (const bot of this.bots()) {
           const request: AnswerRequest = { botId: bot.id, persona: bot.persona, letters: event.letters };
-          this.act({
+          const fits = (text: string) => checkAnswer(event.letters, text, this.game.settings.maxAnswerLength).ok;
+          const fallback = () => toList(this.fallback.answer(request) as string | readonly string[]).filter(fits);
+          this.act<string[]>({
             round: event.round,
             phase: 'answering',
             delay: this.game.settings.botAnswerDelayMs,
-            think: () => this.brain.answer(request),
-            fallback: () => this.fallback.answer(request) as string,
-            usable: (text) => checkAnswer(event.letters, text, this.game.settings.maxAnswerLength).ok,
-            apply: (text) => this.game.submitAnswer(bot.id, text),
+            think: () => {
+              const thought = this.brain.answer(request);
+              return isPromise(thought) ? thought.then((a) => toList(a).filter(fits)) : toList(thought).filter(fits);
+            },
+            fallback,
+            usable: (answers) => answers.length > 0,
+            apply: (answers) => this.submitFirstFree(bot.id, answers, fallback),
           });
         }
+        this.waitFor(this.humanIds());
+        break;
+
+      case 'answerAccepted':
+        this.done(event.playerId);
+        break;
+
+      case 'voteAccepted':
+        this.done(event.voterId);
         break;
 
       case 'votingStarted':
@@ -124,6 +145,8 @@ export class BotDriver {
             apply: (decision) => this.game.vote(bot.id, decision.ballotId, decision.comment),
           });
         }
+        // A human whose own answer is the only one on the ballot can't vote, so don't wait for them.
+        this.waitFor(this.humanIds().filter((id) => event.ballot.some((b) => b.id !== this.game.ownBallotId(id))));
         break;
 
       case 'gameOver':
@@ -179,13 +202,51 @@ export class BotDriver {
       failed(error);
     }
 
+    const now = () => {
+      due = true;
+      perform();
+    };
     const [min, max] = plan.delay;
-    this.pending.push(
-      this.deps.scheduler.schedule(randomBetween(this.deps.random, min, max), () => {
-        due = true;
-        perform();
-      }),
-    );
+    this.pending.push(this.deps.scheduler.schedule(randomBetween(this.deps.random, min, max), now));
+    this.hurries.push(now);
+  }
+
+  /** Starts waiting for these humans. With nobody to wait for, the bots act as soon as they're ready. */
+  private waitFor(humanIds: readonly string[]): void {
+    this.waitingFor = new Set(humanIds);
+    if (this.waitingFor.size === 0) this.hurry();
+  }
+
+  private done(playerId: string): void {
+    if (!this.waitingFor.delete(playerId) || this.waitingFor.size > 0) return;
+    this.hurry();
+  }
+
+  /**
+   * Every human has acted, so the bots stop waiting for their random moment.
+   * It runs on the next tick, not inside the human's own submit or vote.
+   */
+  private hurry(): void {
+    const hurries = this.hurries;
+    this.pending.push(this.deps.scheduler.schedule(0, () => hurries.forEach((h) => h())));
+  }
+
+  private humanIds(): string[] {
+    return this.game
+      .getPlayers()
+      .filter((p) => !p.isBot)
+      .map((p) => p.id);
+  }
+
+  /**
+   * Submits the bot's first answer that nobody else has taken. If they're all taken,
+   * it tries a few more from the fallback, which (like the word list) varies each time.
+   */
+  private submitFirstFree(botId: string, answers: readonly string[], fallback: () => string[]): void {
+    for (const text of answers) if (this.game.submitAnswer(botId, text).ok) return;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      for (const text of fallback()) if (this.game.submitAnswer(botId, text).ok) return;
+    }
   }
 
   private bots() {
@@ -198,5 +259,7 @@ export class BotDriver {
   private cancelPending(): void {
     for (const cancel of this.pending) cancel();
     this.pending = [];
+    this.hurries = [];
+    this.waitingFor.clear();
   }
 }

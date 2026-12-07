@@ -56,8 +56,11 @@ describe('blocks', () => {
   });
 
   it('builds the answer form with game and round in its metadata', () => {
-    const view = answerModal({ gameId: 'g1', round: 2, letters: ['T', 'B', 'S', 'K'], currentAnswer: undefined, maxLength: 200 });
+    const view = answerModal({ gameId: 'g1', round: 2, letters: ['T', 'B', 'S', 'K'], currentAnswer: undefined, maxLength: 200, secondsLeft: 42 });
     expect(JSON.parse(view.private_metadata!)).toEqual({ gameId: 'g1', round: 2 });
     expect(JSON.stringify(view)).not.toContain('initial_value');
+    expect(JSON.stringify(view)).toContain('*42s* left');
+    expect(view.notify_on_close).toBe(true);
+    expect(JSON.stringify(answerModal({ gameId: 'g1', round: 2, letters: ['T'], currentAnswer: undefined, maxLength: 200, secondsLeft: 0, closed: true }))).toContain('Answers are closed');
   });
 });

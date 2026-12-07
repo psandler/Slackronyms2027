@@ -31,10 +31,16 @@ export function registerHandlers(app: App, controller: SlackController): void {
   app.view(ANSWER_VIEW, async ({ ack, body, view }) => {
     const error = controller.submitAnswer({
       userId: body.user.id,
+      viewId: view.id,
       privateMetadata: view.private_metadata,
       text: view.state.values[ANSWER_BLOCK]?.[ANSWER_INPUT]?.value ?? '',
     });
     if (error) await ack({ response_action: 'errors', errors: { [ANSWER_BLOCK]: error } });
     else await ack();
+  });
+
+  app.view({ callback_id: ANSWER_VIEW, type: 'view_closed' }, async ({ ack, view }) => {
+    await ack();
+    controller.answerFormClosed(view.id);
   });
 }

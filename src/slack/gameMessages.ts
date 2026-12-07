@@ -3,7 +3,9 @@ import type { Game } from '../game/game.js';
 import { findPersona, personaDisplayName } from '../game/personas.js';
 import type { Cancel, Scheduler } from '../game/scheduler.js';
 import {
+  answerModal,
   ballotMessage,
+  boardMessage,
   cancelledMessage,
   gameOverMessage,
   lobbyMessage,
@@ -11,6 +13,7 @@ import {
   roundMessage,
   skippedMessage,
   voteCommentText,
+  type ModalView,
   type Rendered,
 } from './blocks.js';
 import { SerialQueue, type Logger, type SlackApi } from './slackApi.js';
@@ -22,7 +25,7 @@ export interface GameMessagesDeps {
   hostName: string;
 }
 
-/** How often the countdown on round and ballot messages is refreshed. */
+/** How often the countdown on the board is refreshed. */
 const TICK_MS = 10_000;
 /** An extra refresh this long before a phase ends. */
 const FINAL_TICK_MS = 5_000;
@@ -33,7 +36,7 @@ const FINAL_TICK_MS = 5_000;
  * Slack sees one update with the latest state.
  */
 class MessageSlot {
-  private ts: string | undefined;
+  private ts_: string | undefined;
   private refreshQueued = false;
 
   constructor(
@@ -52,19 +55,24 @@ class MessageSlot {
     return this.queue.run(() => this.doPost());
   }
 
+  /** The message's timestamp once posted, for replies in its thread. */
+  get ts(): string | undefined {
+    return this.ts_;
+  }
+
   refresh(): void {
     if (this.refreshQueued) return;
     this.refreshQueued = true;
     this.queue.enqueue(async () => {
       this.refreshQueued = false;
-      if (!this.ts) return; // the post failed; nothing to update
-      await this.api.chat.update({ channel: this.channel, ts: this.ts, ...this.render() });
+      if (!this.ts_) return; // the post failed; nothing to update
+      await this.api.chat.update({ channel: this.channel, ts: this.ts_, ...this.render() });
     });
   }
 
   private async doPost(): Promise<void> {
     const result = await this.api.chat.postMessage({ channel: this.channel, ...this.render() });
-    this.ts = result.ts;
+    this.ts_ = result.ts;
   }
 }
 
@@ -75,7 +83,6 @@ interface RoundState {
   endsAt: number;
   answeredIds: string[];
   closed: boolean;
-  slot: MessageSlot;
 }
 
 interface VoteState {
@@ -85,44 +92,46 @@ interface VoteState {
   endsAt: number;
   votedIds: string[];
   closed: boolean;
-  slot: MessageSlot;
 }
 
+/** What the board shows now. */
+type Stage =
+  | { kind: 'lobby' | 'lobbyCancelled' | 'answering' | 'voting' }
+  | { kind: 'results'; event: EventOf<'roundResults'> }
+  | { kind: 'skipped'; round: number; letters: string[] }
+  | { kind: 'over'; event: EventOf<'gameOver'> }
+  | { kind: 'stopped' };
+
 /**
- * Shows one game in its Slack channel: turns game events into posted and updated messages.
- * All Slack calls go through a serial queue, so messages appear in the order things happened.
+ * Shows one game in its Slack channel as a single board message, updated in place from the
+ * lobby to the final scores, so the game doesn't scroll away. Round results and bot comments
+ * also go in the board's thread, as a record. All Slack calls go through a serial queue, so
+ * they happen in the order things happened.
  */
 export class GameMessages {
   private readonly queue: SerialQueue;
   private readonly unsubscribe: () => void;
-  private readonly lobby: MessageSlot;
-  private lobbyState: 'open' | 'started' | 'cancelled' = 'open';
+  private readonly board: MessageSlot;
+  private stage: Stage = { kind: 'lobby' };
   private roundState: RoundState | null = null;
   private voteState: VoteState | null = null;
+  private lastRound: EventOf<'roundResults'> | null = null;
   private ticks: Cancel[] = [];
+  /** Answer forms that are open now: view id -> player id. Their countdown is kept up to date. */
+  private readonly answerForms = new Map<string, string>();
 
   constructor(
     private readonly game: Game,
     private readonly deps: GameMessagesDeps,
   ) {
     this.queue = new SerialQueue((error) => deps.logger.error('Slack call failed', error));
-    this.lobby = this.slot(() =>
-      lobbyMessage({
-        gameId: game.id,
-        hostName: deps.hostName,
-        players: game.getPlayers(),
-        minPlayers: game.settings.minPlayers,
-        maxPlayers: game.settings.maxPlayers,
-        state: this.lobbyState,
-        availableBots: game.availablePersonas().map((p) => ({ id: p.id, label: `${personaDisplayName(p)}: ${p.label}` })),
-      }),
-    );
+    this.board = this.slot(() => this.renderBoard());
     this.unsubscribe = game.subscribe((event) => this.onEvent(event));
   }
 
-  /** Posts the lobby message. Rejects if Slack refuses, for example because the app can't post in the channel. */
+  /** Posts the board, showing the lobby. Rejects if Slack refuses, for example because the app can't post in the channel. */
   open(): Promise<void> {
-    return this.lobby.postNow();
+    return this.board.postNow();
   }
 
   /** Stops listening to the game and cancels countdown refreshes. Queued Slack calls still run. */
@@ -136,118 +145,189 @@ export class GameMessages {
     return this.queue.idle();
   }
 
-  /** The text of a ballot entry in the current vote, for confirming a vote privately. */
-  ballotText(ballotId: string): string | undefined {
-    return this.voteState?.ballot.find((b) => b.id === ballotId)?.text;
+  /** The answer form for this player, with the countdown as it is now. */
+  answerForm(playerId: string, closed = false): ModalView {
+    return answerModal({
+      gameId: this.game.id,
+      round: this.game.roundNumber,
+      letters: this.game.currentLetters(),
+      currentAnswer: this.game.currentAnswer(playerId),
+      maxLength: this.game.settings.maxAnswerLength,
+      secondsLeft: this.roundState ? this.secondsUntil(this.roundState.endsAt) : 0,
+      closed,
+    });
+  }
+
+  /** Keeps an open answer form's countdown up to date until it's closed or answering ends. */
+  trackAnswerForm(viewId: string, playerId: string): void {
+    if (this.roundState && !this.roundState.closed) this.answerForms.set(viewId, playerId);
+  }
+
+  forgetAnswerForm(viewId: string): void {
+    this.answerForms.delete(viewId);
   }
 
   private onEvent(event: GameEvent): void {
     switch (event.type) {
       case 'lobbyUpdated':
-        this.lobby.refresh();
+        this.board.refresh();
         break;
 
       case 'gameStarted':
-        this.lobbyState = 'started';
-        this.lobby.refresh();
-        break;
+        break; // the first round follows at once
 
       case 'roundStarted': {
-        const state: RoundState = {
+        this.roundState = {
           round: event.round,
           totalRounds: event.totalRounds,
           letters: event.letters,
           endsAt: event.endsAt,
           answeredIds: [],
           closed: false,
-          slot: this.slot(() =>
-            roundMessage({
-              gameId: this.game.id,
-              round: state.round,
-              totalRounds: state.totalRounds,
-              letters: state.letters,
-              secondsLeft: this.secondsUntil(state.endsAt),
-              answeredNames: state.answeredIds.map((id) => this.nameOf(id)),
-              closed: state.closed,
-            }),
-          ),
         };
-        this.roundState = state;
-        state.slot.post();
-        this.scheduleTicks(state.endsAt, () => state.slot.refresh());
+        this.voteState = null;
+        this.answerForms.clear();
+        this.show({ kind: 'answering' });
+        this.scheduleTicks(event.endsAt, () => {
+          this.board.refresh();
+          this.updateAnswerForms(false);
+        });
         break;
       }
 
       case 'answerAccepted':
         if (this.roundState) {
           this.roundState.answeredIds = event.answeredIds;
-          this.roundState.slot.refresh();
+          this.board.refresh();
         }
         break;
 
       case 'roundSkipped':
         this.closeRound();
-        this.post(skippedMessage(event.round, event.letters));
+        this.show({ kind: 'skipped', round: event.round, letters: event.letters });
+        this.postInThread(skippedMessage(event.round, event.letters));
         break;
 
-      case 'votingStarted': {
+      case 'votingStarted':
         this.closeRound();
-        const state: VoteState = {
+        this.voteState = {
           round: event.round,
           letters: event.letters,
           ballot: event.ballot,
           endsAt: event.endsAt,
           votedIds: [],
           closed: false,
-          slot: this.slot(() =>
-            ballotMessage({
-              gameId: this.game.id,
-              round: state.round,
-              letters: state.letters,
-              ballot: state.ballot,
-              secondsLeft: this.secondsUntil(state.endsAt),
-              votedNames: state.votedIds.map((id) => this.nameOf(id)),
-              closed: state.closed,
-            }),
-          ),
         };
-        this.voteState = state;
-        state.slot.post();
-        this.scheduleTicks(state.endsAt, () => state.slot.refresh());
+        this.show({ kind: 'voting' });
+        this.scheduleTicks(event.endsAt, () => this.board.refresh());
         break;
-      }
 
       case 'voteAccepted':
         if (this.voteState) {
           this.voteState.votedIds = event.votedIds;
-          this.voteState.slot.refresh();
+          this.board.refresh();
         }
         break;
 
       case 'roundResults':
         this.closeVote();
+        this.lastRound = event;
+        this.show({ kind: 'results', event });
         this.postResults(event);
         break;
 
       case 'gameOver':
         this.closeRound();
         this.closeVote();
-        this.post(gameOverMessage(event.standings, event.winnerIds));
+        this.show({ kind: 'over', event });
+        // Also in the channel itself, so people see who won.
+        this.postInThread(gameOverMessage(event.standings, event.winnerIds), true);
         this.dispose();
         break;
 
       case 'gameCancelled':
-        if (this.lobbyState === 'open') {
-          this.lobbyState = 'cancelled';
-          this.lobby.refresh();
-        } else {
-          this.closeRound();
-          this.closeVote();
-          this.post(cancelledMessage(this.deps.hostName));
-        }
+        this.closeRound();
+        this.closeVote();
+        this.show({ kind: this.stage.kind === 'lobby' ? 'lobbyCancelled' : 'stopped' });
         this.dispose();
         break;
     }
+  }
+
+  private show(stage: Stage): void {
+    this.stage = stage;
+    this.board.refresh();
+  }
+
+  private renderBoard(): Rendered {
+    const stage = this.stage;
+    const nameOf = (id: string) => this.nameOf(id);
+    const board = (main: Rendered, extras: { lastRound?: boolean; scores?: boolean } = {}) =>
+      boardMessage({
+        hostName: this.deps.hostName,
+        main,
+        lastRound: extras.lastRound && this.lastRound ? this.lastRound : undefined,
+        standings: extras.scores ? this.game.standings() : undefined,
+        nameOf,
+      });
+
+    switch (stage.kind) {
+      case 'lobby':
+      case 'lobbyCancelled':
+        return board(
+          lobbyMessage({
+            gameId: this.game.id,
+            hostName: this.deps.hostName,
+            players: this.game.getPlayers(),
+            minPlayers: this.game.settings.minPlayers,
+            maxPlayers: this.game.settings.maxPlayers,
+            state: stage.kind === 'lobby' ? 'open' : 'cancelled',
+            availableBots: this.game.availablePersonas().map((p) => ({ id: p.id, label: `${personaDisplayName(p)}: ${p.label}` })),
+          }),
+        );
+      case 'answering': {
+        const state = this.roundState!;
+        return board(
+          roundMessage({
+            gameId: this.game.id,
+            round: state.round,
+            totalRounds: state.totalRounds,
+            letters: state.letters,
+            secondsLeft: this.secondsUntil(state.endsAt),
+            answeredNames: state.answeredIds.map(nameOf),
+            closed: state.closed,
+          }),
+          { lastRound: true, scores: true },
+        );
+      }
+      case 'voting': {
+        const state = this.voteState!;
+        return board(
+          ballotMessage({
+            gameId: this.game.id,
+            round: state.round,
+            letters: state.letters,
+            ballot: state.ballot,
+            secondsLeft: this.secondsUntil(state.endsAt),
+            votedNames: state.votedIds.map(nameOf),
+            closed: state.closed,
+          }),
+          { scores: true },
+        );
+      }
+      case 'results':
+        return board(this.resultsOf(stage.event));
+      case 'skipped':
+        return board(skippedMessage(stage.round, stage.letters), { lastRound: true, scores: true });
+      case 'over':
+        return board(gameOverMessage(stage.event.standings, stage.event.winnerIds));
+      case 'stopped':
+        return board(cancelledMessage(this.deps.hostName), { scores: true });
+    }
+  }
+
+  private resultsOf(event: EventOf<'roundResults'>): Rendered {
+    return resultsMessage(event.round, event.totalRounds, event.letters, event.score, event.standings, (id) => this.nameOf(id), event.comments.length);
   }
 
   private closeRound(): void {
@@ -255,7 +335,23 @@ export class GameMessages {
     if (!state || state.closed) return;
     state.closed = true;
     this.clearTicks();
-    state.slot.refresh();
+    this.board.refresh();
+    this.updateAnswerForms(true);
+    this.answerForms.clear();
+  }
+
+  /** Updates every open answer form. A form the player has already closed is dropped. */
+  private updateAnswerForms(closed: boolean): void {
+    for (const [viewId, playerId] of this.answerForms) {
+      const view = this.answerForm(playerId, closed);
+      this.queue.enqueue(async () => {
+        try {
+          await this.deps.api.views.update({ view_id: viewId, view });
+        } catch {
+          this.answerForms.delete(viewId); // closed or submitted in the meantime
+        }
+      });
+    }
   }
 
   private closeVote(): void {
@@ -263,32 +359,35 @@ export class GameMessages {
     if (!state || state.closed) return;
     state.closed = true;
     this.clearTicks();
-    state.slot.refresh();
+    this.board.refresh();
   }
 
   private slot(render: () => Rendered): MessageSlot {
     return new MessageSlot(this.deps.api, this.game.channelId, this.queue, render);
   }
 
-  private post(message: Rendered): void {
-    this.queue.enqueue(() => this.deps.api.chat.postMessage({ channel: this.game.channelId, ...message }));
+  /** Posts a reply in the board's thread; with broadcast, it shows in the channel too. */
+  private postInThread(message: Rendered, broadcast = false): void {
+    this.queue.enqueue(async () => {
+      const threadTs = this.board.ts;
+      if (!threadTs) return;
+      await this.deps.api.chat.postMessage({
+        channel: this.game.channelId,
+        thread_ts: threadTs,
+        ...(broadcast ? { reply_broadcast: true } : {}),
+        ...message,
+      });
+    });
   }
 
-  /** Posts the results, then each vote comment as a thread reply from the bot that wrote it. */
+  /** Posts the results in the board's thread, then each vote comment from the bot that wrote it. */
   private postResults(event: EventOf<'roundResults'>): void {
-    const message = resultsMessage(
-      event.round,
-      event.totalRounds,
-      event.letters,
-      event.score,
-      event.standings,
-      (id) => this.nameOf(id),
-      event.comments.length,
-    );
+    const message = this.resultsOf(event);
     const answerText = new Map(event.score.answers.map((a) => [a.authorId, a.text]));
     this.queue.enqueue(async () => {
-      const { ts } = await this.deps.api.chat.postMessage({ channel: this.game.channelId, ...message });
+      const ts = this.board.ts;
       if (!ts) return;
+      await this.deps.api.chat.postMessage({ channel: this.game.channelId, thread_ts: ts, ...message });
       for (const comment of event.comments) {
         try {
           await this.postComment(ts, comment.voterId, answerText.get(comment.authorId) ?? '', comment.text);

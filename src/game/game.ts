@@ -45,6 +45,16 @@ interface RoundState {
   comments: Map<string, string>;
 }
 
+/** What makes two answers the same: their words, ignoring case, punctuation and spacing. */
+export function answerKey(text: string): string {
+  return text
+    .normalize('NFD')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, '')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
 const OK: Result = { ok: true };
 const fail = (error: string): Result => ({ ok: false, error });
 
@@ -205,6 +215,13 @@ export class Game {
 
     const check = checkAnswer(round.letters, text, this.settings.maxAnswerLength);
     if (!check.ok) return check;
+
+    const key = answerKey(check.text);
+    for (const [otherId, other] of round.answers) {
+      if (otherId !== playerId && answerKey(other.text) === key) {
+        return fail('Someone already wrote that one! Change at least one word.');
+      }
+    }
 
     const replaced = round.answers.has(playerId);
     round.answers.set(playerId, { text: check.text, submittedAt: this.deps.scheduler.now() });

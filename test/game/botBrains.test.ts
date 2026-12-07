@@ -112,6 +112,50 @@ describe('BotDriver with a slow brain', () => {
     ]);
   });
 
+  it('uses its next answer when a player already wrote its favorite, then the word list', () => {
+    const answerOf = (letters: readonly string[], tag: string) => letters.map((l) => `${l}${tag}word`).join(' ');
+    const h = setup({
+      // bot-1 has a spare; bot-2 only has the taken answer.
+      answer: ({ botId, letters }) =>
+        botId === 'bot-1' ? [answerOf(letters, 'taken'), answerOf(letters, 'spare')] : [answerOf(letters, 'taken')],
+      vote: ({ ballot }) => ({ ballotId: ballot[0]!.id }),
+    });
+    h.game.addBot(HOST);
+    h.game.addBot(HOST);
+    h.game.join('A', 'Alice');
+    h.game.start(HOST);
+    expectOk(h.game.submitAnswer('A', h.validAnswer('taken'))); // Alice gets there first
+
+    h.scheduler.advance(3_000);
+    expect(h.game.phase).toBe('voting'); // both bots got an answer in
+    const texts = h.last('votingStarted').ballot.map((b) => b.text);
+    expect(texts).toHaveLength(3);
+    expect(texts).toContain(h.validAnswer('spare'));
+    expect(new Set(texts).size).toBe(3); // bot-2 fell back to the word list
+  });
+
+  it('waits for its moment while a human is still writing, and acts at once when every human is done', () => {
+    const h = createHarness({ botAnswerDelayMs: [40_000, 40_000], botVoteDelayMs: [20_000, 20_000] });
+    new BotDriver(h.game, { scheduler: h.scheduler, random: seededRandom(5) });
+    h.game.addBot(HOST);
+    h.game.join('A', 'Alice');
+    h.game.join('B', 'Bob');
+    h.game.start(HOST);
+
+    expectOk(h.game.submitAnswer('A', h.validAnswer('a')));
+    h.scheduler.advance(1_000);
+    expect(h.all('answerAccepted').map((e) => e.playerId)).toEqual(['A']); // Bob is still writing
+
+    expectOk(h.game.submitAnswer('B', h.validAnswer('b')));
+    h.scheduler.advance(0);
+    expect(h.game.phase).toBe('voting'); // the bot answered at once
+
+    h.game.vote('A', h.otherBallotId('A'));
+    h.game.vote('B', h.otherBallotId('B'));
+    h.scheduler.advance(0);
+    expect(h.game.phase).toBe('intermission'); // and voted at once
+  });
+
   it('keeps the word-list brain synchronous', () => {
     const h = createHarness({}, 11);
     new BotDriver(h.game, { scheduler: h.scheduler, random: seededRandom(12), brain: new WordListBrain(seededRandom(1)) });

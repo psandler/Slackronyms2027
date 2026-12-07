@@ -33,12 +33,12 @@ export const defaultSettings: GameSettings = {
   answerBaseMs: 60_000,
   answerPerExtraLetterMs: 10_000,
   voteMs: 30_000,
-  interRoundPauseMs: 5_000,
+  interRoundPauseMs: 10_000,
 
   speedBonus: 2,
   votedForWinnerBonus: 1,
 
-  botAnswerDelayMs: [3_000, 15_000],
+  botAnswerDelayMs: [10_000, 50_000],
   botVoteDelayMs: [2_000, 10_000],
 };
 
