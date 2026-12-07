@@ -249,8 +249,13 @@ export function cancelledMessage(byName: string): Rendered {
 /**
  * The permanent message a game starts with. It never moves, so its thread holds the record:
  * round results, bot comments and the final scores. The board is a separate message below it.
+ * Once a round has been played, it also shows that round's answers and points.
  */
-export function gameHeaderMessage(hostName: string, state: 'on' | 'over' | 'cancelled'): Rendered {
+export function gameHeaderMessage(
+  hostName: string,
+  state: 'on' | 'over' | 'cancelled',
+  lastRound?: { round: LastRound; nameOf: (id: string) => string },
+): Rendered {
   const intro = `🔤 *Slackronyms*, hosted by ${escape(hostName)}.`;
   const rest =
     state === 'on'
@@ -258,7 +263,9 @@ export function gameHeaderMessage(hostName: string, state: 'on' | 'over' | 'canc
       : state === 'over'
         ? 'Game over. The results are in this thread.'
         : 'This game was stopped.';
-  return { text: `Slackronyms, hosted by ${hostName}`, blocks: [section(`${intro} ${rest}`)] };
+  const blocks = [section(`${intro} ${rest}`)];
+  if (lastRound) blocks.push(section(lastRoundText(lastRound.round, lastRound.nameOf)));
+  return { text: `Slackronyms, hosted by ${hostName}`, blocks };
 }
 
 // ---- The board ----

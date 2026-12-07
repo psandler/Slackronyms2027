@@ -158,7 +158,9 @@ export class GameMessages {
     private readonly deps: GameMessagesDeps,
   ) {
     this.queue = new SerialQueue((error) => deps.logger.error('Slack call failed', error));
-    this.header = this.slot(() => gameHeaderMessage(deps.hostName, this.headerState));
+    this.header = this.slot(() =>
+      gameHeaderMessage(deps.hostName, this.headerState, this.lastRound ? { round: this.lastRound, nameOf: (id) => this.nameOf(id) } : undefined),
+    );
     this.board = this.slot(() => this.renderBoard());
     this.unsubscribe = game.subscribe((event) => this.onEvent(event));
   }
@@ -289,6 +291,7 @@ export class GameMessages {
       case 'roundResults':
         this.closeVote();
         this.lastRound = event;
+        this.header.refresh(); // the game message shows the latest round too
         this.show({ kind: 'results', event });
         this.postResults(event);
         break;

@@ -171,7 +171,7 @@ Worked example (4-letter round, every author voted):
 - **People who aren't seated can watch,** but they can't answer or vote.
 - **A failed action gets a private reply** visible only to that player (Slack calls these ephemeral messages). Shared game messages are updated in place where possible, instead of posting new ones.
 - **Two messages per game.** `/acro start` posts the **game message** first, then the **game board** below it.
-  - The game message never moves. It names the host, and its thread is the game's record. At the end it says the game is over (or was stopped).
+  - The game message never moves. It names the host, and its thread is the game's record. Once a round has been played, it also shows the latest round's answers, authors and points, like the board's "Last round". At the end it says the game is over (or was stopped).
   - The board shows the game as it is now, updated in place: the lobby, each round, each vote, the results, and the final scores. Updates don't notify anyone. Nothing is ever posted in the board's thread, so it can be deleted and posted again freely.
 - **The board stays at the bottom.** When a person posts a top-level message in the channel while a round or a vote is open, the board is posted again at the bottom:
   - after 3 seconds with no new message, so a burst of chat moves it once;

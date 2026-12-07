@@ -78,6 +78,7 @@ describe('SlackController: commands', () => {
     await t.settle();
     expect(t.slack.posted).toHaveLength(2); // the game message, then the board
     expect(contains(t.slack.posted[0]!, 'Round results and bot comments go in this thread')).toBe(true);
+    expect(contains(t.slack.posted[0]!, 'Last round')).toBe(false); // nothing played yet
     const lobby = t.slack.posted[1]!;
     expect(lobby.channel).toBe(CHANNEL);
     expect(contains(lobby, 'hosted by Display U_HOST')).toBe(true);
@@ -313,6 +314,8 @@ describe('SlackController: playing a game', () => {
     const results = t.slack.find('Round 1 results');
     expect(results.thread_ts).toBe('ts1');
     expect(contains(results, 'Display U_HOST')).toBe(true);
+    // The game message, which never moves, shows the latest round too.
+    expect(contains(t.slack.current('ts1'), 'Last round (1:')).toBe(true);
 
     // During the next round, the board still shows how the last one went.
     t.scheduler.advance(10_000);
