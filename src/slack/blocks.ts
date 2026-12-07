@@ -14,6 +14,9 @@ export interface Rendered {
   blocks: Block[];
 }
 
+/** From this many seconds left, the countdown looks urgent. */
+export const HURRY_SECONDS = 10;
+
 /** Escapes the characters Slack mrkdwn treats specially. */
 export function escape(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -30,8 +33,13 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const nameList = (names: readonly string[]) => (names.length ? names.map(escape).join(', ') : '_nobody yet_');
 
 function countdown(secondsLeft: number, closedText: string, closed: boolean): string {
-  return closed ? closedText : `⏳ *${Math.max(0, secondsLeft)}s* left`;
+  if (closed) return closedText;
+  const s = Math.max(0, secondsLeft);
+  return s <= HURRY_SECONDS ? `⏰ *${s}s left!*` : `⏳ *${s}s* left`;
 }
+
+/** The line just above the buttons, saying what to do. */
+const yourMove = (text: string): Block => context(`👉 *Your move:* ${text}`);
 
 // ---- Lobby ----
 
@@ -52,11 +60,8 @@ export const RANDOM_BOT = 'random';
 export function lobbyMessage(view: LobbyView): Rendered {
   const { players, minPlayers, maxPlayers } = view;
   const seated = `*Players (${players.length}/${maxPlayers}):* ${nameList(players.map((p) => (p.isBot ? `${p.name} (bot)` : p.name)))}`;
-  const intro = `🔤 *Slackronyms!* Hosted by ${escape(view.hostName)}.`;
-
   if (view.state !== 'open') {
-    return { text: 'Slackronyms lobby cancelled.', blocks: [section(`${intro}
-The host cancelled this game.`)] };
+    return { text: 'Slackronyms lobby cancelled.', blocks: [section('The host cancelled this game.')] };
   }
 
   const value = encodeValue(view.gameId);
@@ -64,7 +69,7 @@ The host cancelled this game.`)] };
   return {
     text: `Slackronyms lobby is open, hosted by ${view.hostName}. Click Join to play.`,
     blocks: [
-      section(`${intro} Click *Join* to play.
+      section(`🎉 *A game is starting!* Click *Join* to play.
 ${seated}`),
       context(
         need > 0
@@ -115,10 +120,11 @@ export function roundMessage(view: RoundView): Rendered {
     context(`*Answered:* ${nameList(view.answeredNames)}`),
   ];
   if (!view.closed) {
+    blocks.push(yourMove('click *Submit answer* and write your phrase.'));
     blocks.push({
       type: 'actions',
       elements: [
-        { type: 'button', action_id: ACTION.answer, text: plain('Submit answer ✍️'), value: encodeValue(view.gameId), style: 'primary' },
+        { type: 'button', action_id: ACTION.answer, text: plain('Submit answer ✍️'), value: encodeValue(view.gameId, undefined, view.round), style: 'primary' },
       ],
     });
   }
@@ -145,6 +151,7 @@ export function ballotMessage(view: BallotView): Rendered {
     section(countdown(view.secondsLeft, 'Voting is closed.', view.closed)),
     context(`*Voted:* ${nameList(view.votedNames)}`),
   ];
+  if (!view.closed) blocks.push(yourMove('click *Vote* next to your favorite.'));
   view.ballot.forEach((entry, i) => {
     const text = `*${i + 1}.* ${escape(entry.text)}`;
     blocks.push(
@@ -154,7 +161,7 @@ export function ballotMessage(view: BallotView): Rendered {
             type: 'section',
             block_id: entry.id,
             text: mrkdwn(text),
-            accessory: { type: 'button', action_id: ACTION.vote, text: plain('Vote'), value: encodeValue(view.gameId, entry.id) },
+            accessory: { type: 'button', action_id: ACTION.vote, text: plain('Vote'), value: encodeValue(view.gameId, entry.id, view.round), style: 'primary' },
           },
     );
   });
@@ -237,6 +244,23 @@ export function cancelledMessage(byName: string): Rendered {
   return { text: 'Slackronyms game stopped.', blocks: [section(`🛑 ${escape(byName)} stopped the game. No points were awarded.`)] };
 }
 
+// ---- The game message ----
+
+/**
+ * The permanent message a game starts with. It never moves, so its thread holds the record:
+ * round results, bot comments and the final scores. The board is a separate message below it.
+ */
+export function gameHeaderMessage(hostName: string, state: 'on' | 'over' | 'cancelled'): Rendered {
+  const intro = `🔤 *Slackronyms*, hosted by ${escape(hostName)}.`;
+  const rest =
+    state === 'on'
+      ? 'Round results and bot comments go in this thread. The game board stays at the bottom of the channel.'
+      : state === 'over'
+        ? 'Game over. The results are in this thread.'
+        : 'This game was stopped.';
+  return { text: `Slackronyms, hosted by ${hostName}`, blocks: [section(`${intro} ${rest}`)] };
+}
+
 // ---- The board ----
 
 /** The previous round, shown on the board while the next one is played. */
@@ -257,16 +281,16 @@ export interface BoardView {
 }
 
 /**
- * The game board: the one channel message that shows the whole game, updated in place from
- * lobby to final scores. Round results and bot comments also go in its thread, as a record.
+ * The game board: the channel message that shows the game now, updated in place from lobby to
+ * final scores. Reposted at the bottom when people chat, so nothing is ever posted in its thread.
  */
 export function boardMessage(view: BoardView): Rendered {
   // What happened so far on top; what to do now at the bottom, where the eye lands.
-  const blocks: Block[] = [];
+  // (No colored attachment: Slack folds long ones behind "Show more", buttons included.)
+  const blocks: Block[] = [context(`🔤 *Slackronyms* · hosted by ${escape(view.hostName)}`)];
   if (view.lastRound) blocks.push(section(lastRoundText(view.lastRound, view.nameOf)));
   if (view.standings?.length) blocks.push(context(`*Scores:* ${scoreLine(view.standings)}`));
-  if (blocks.length) blocks.push({ type: 'divider' });
-  blocks.push(...view.main.blocks);
+  blocks.push({ type: 'divider' }, ...view.main.blocks);
   return { text: view.main.text, blocks };
 }
 

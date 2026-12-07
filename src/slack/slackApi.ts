@@ -21,6 +21,8 @@ export interface SlackApi {
       ),
     ): Promise<{ ts?: string }>;
     update(args: { channel: string; ts: string; text: string; blocks: Block[] }): Promise<unknown>;
+    /** Deletes one of the app's own messages (chat:write covers it). */
+    delete(args: { channel: string; ts: string }): Promise<unknown>;
     postEphemeral(args: { channel: string; user: string; text: string }): Promise<unknown>;
   };
   users: {

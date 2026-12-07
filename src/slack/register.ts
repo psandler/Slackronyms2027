@@ -43,4 +43,25 @@ export function registerHandlers(app: App, controller: SlackController): void {
     await ack();
     controller.answerFormClosed(view.id);
   });
+
+  // Channel chat (message.channels / message.groups events) keeps the board at the bottom.
+  // Slack only sends these for channels the app is a member of.
+  app.event('message', async ({ event }) => {
+    const message = event as unknown as {
+      channel: string;
+      user?: string;
+      ts: string;
+      thread_ts?: string;
+      subtype?: string;
+      bot_id?: string;
+    };
+    controller.channelMessage({
+      channelId: message.channel,
+      userId: message.user,
+      ts: message.ts,
+      threadTs: message.thread_ts,
+      subtype: message.subtype,
+      botId: message.bot_id,
+    });
+  });
 }

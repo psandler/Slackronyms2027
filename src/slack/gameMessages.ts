@@ -7,7 +7,9 @@ import {
   ballotMessage,
   boardMessage,
   cancelledMessage,
+  gameHeaderMessage,
   gameOverMessage,
+  HURRY_SECONDS,
   lobbyMessage,
   resultsMessage,
   roundMessage,
@@ -29,6 +31,12 @@ export interface GameMessagesDeps {
 const TICK_MS = 10_000;
 /** An extra refresh this long before a phase ends. */
 const FINAL_TICK_MS = 5_000;
+/** After people chat, the board is reposted once the channel has been quiet this long... */
+const REPOST_QUIET_MS = 3_000;
+/** ...at most this often... */
+const REPOST_GAP_MS = 10_000;
+/** ...and not when the phase ends this soon (the next phase reposts it instead). */
+const REPOST_CUTOFF_MS = 5_000;
 
 /**
  * One Slack message that is posted once and then updated in place.
@@ -70,6 +78,22 @@ class MessageSlot {
     });
   }
 
+  /**
+   * Moves the message to the bottom of the channel: posts it anew, keeps the new timestamp,
+   * then deletes the old one. It runs on the queue, so an update queued after it targets the
+   * new message, and one queued before it ran on the old message before it was deleted.
+   */
+  repost(): void {
+    this.queue.enqueue(async () => {
+      const old = this.ts_;
+      if (!old) return;
+      const result = await this.api.chat.postMessage({ channel: this.channel, ...this.render() });
+      if (!result.ts) return;
+      this.ts_ = result.ts;
+      await this.api.chat.delete({ channel: this.channel, ts: old });
+    });
+  }
+
   private async doPost(): Promise<void> {
     const result = await this.api.chat.postMessage({ channel: this.channel, ...this.render() });
     this.ts_ = result.ts;
@@ -103,15 +127,24 @@ type Stage =
   | { kind: 'stopped' };
 
 /**
- * Shows one game in its Slack channel as a single board message, updated in place from the
- * lobby to the final scores, so the game doesn't scroll away. Round results and bot comments
- * also go in the board's thread, as a record. All Slack calls go through a serial queue, so
- * they happen in the order things happened.
+ * Shows one game in its Slack channel with two messages:
+ * - the game message, posted first and never moved. Its thread holds the record: round
+ *   results, bot comments and the final scores.
+ * - the board, updated in place from the lobby to the final scores. When people chat in the
+ *   channel during a round or a vote, it's reposted at the bottom so it doesn't scroll away.
+ * All Slack calls go through a serial queue, so they happen in the order things happened.
  */
 export class GameMessages {
   private readonly queue: SerialQueue;
   private readonly unsubscribe: () => void;
+  private readonly header: MessageSlot;
+  private headerState: 'on' | 'over' | 'cancelled' = 'on';
   private readonly board: MessageSlot;
+  private disposed = false;
+  /** People have chatted below the board since it was last posted. */
+  private buried = false;
+  private repostTimer: Cancel | null = null;
+  private lastRepostAt = Number.NEGATIVE_INFINITY;
   private stage: Stage = { kind: 'lobby' };
   private roundState: RoundState | null = null;
   private voteState: VoteState | null = null;
@@ -125,19 +158,43 @@ export class GameMessages {
     private readonly deps: GameMessagesDeps,
   ) {
     this.queue = new SerialQueue((error) => deps.logger.error('Slack call failed', error));
+    this.header = this.slot(() => gameHeaderMessage(deps.hostName, this.headerState));
     this.board = this.slot(() => this.renderBoard());
     this.unsubscribe = game.subscribe((event) => this.onEvent(event));
   }
 
-  /** Posts the board, showing the lobby. Rejects if Slack refuses, for example because the app can't post in the channel. */
-  open(): Promise<void> {
-    return this.board.postNow();
+  /**
+   * Posts the game message, then the board showing the lobby. Rejects if Slack refuses,
+   * for example because the app can't post in the channel.
+   */
+  async open(): Promise<void> {
+    await this.header.postNow();
+    await this.board.postNow();
   }
 
-  /** Stops listening to the game and cancels countdown refreshes. Queued Slack calls still run. */
+  /** Stops listening to the game and cancels timers. Queued Slack calls still run. */
   dispose(): void {
+    this.disposed = true;
     this.clearTicks();
+    this.cancelRepost();
     this.unsubscribe();
+  }
+
+  /** The board's current timestamp: it changes each time the board is reposted. */
+  get boardTs(): string | undefined {
+    return this.board.ts;
+  }
+
+  /**
+   * Someone posted in the channel (not in a thread), so the board is no longer at the bottom.
+   * During a round or a vote it's reposted after a quiet spell; otherwise, when the next one starts.
+   */
+  noteChatter(): void {
+    if (this.disposed) return;
+    this.buried = true;
+    if (this.activeEndsAt() === null) return;
+    this.cancelRepost();
+    this.repostTimer = this.deps.scheduler.schedule(REPOST_QUIET_MS, () => this.tryRepost());
   }
 
   /** Resolves once every queued Slack call has finished. */
@@ -240,8 +297,10 @@ export class GameMessages {
         this.closeRound();
         this.closeVote();
         this.show({ kind: 'over', event });
-        // Also in the channel itself, so people see who won.
-        this.postInThread(gameOverMessage(event.standings, event.winnerIds), true);
+        this.headerState = 'over';
+        this.header.refresh();
+        // In the thread only: the board, the latest message in the channel, already shows the winner.
+        this.postInThread(gameOverMessage(event.standings, event.winnerIds));
         this.dispose();
         break;
 
@@ -249,6 +308,8 @@ export class GameMessages {
         this.closeRound();
         this.closeVote();
         this.show({ kind: this.stage.kind === 'lobby' ? 'lobbyCancelled' : 'stopped' });
+        this.headerState = 'cancelled';
+        this.header.refresh();
         this.dispose();
         break;
     }
@@ -256,7 +317,45 @@ export class GameMessages {
 
   private show(stage: Stage): void {
     this.stage = stage;
-    this.board.refresh();
+    if (this.buried && this.activeEndsAt() !== null) {
+      // People chatted during the pause (or the last seconds): start the new phase at the bottom.
+      this.cancelRepost();
+      this.repostBoard();
+    } else {
+      this.board.refresh();
+    }
+  }
+
+  /** When the current round or vote ends, or null if neither is open. */
+  private activeEndsAt(): number | null {
+    if (this.stage.kind === 'answering' && this.roundState && !this.roundState.closed) return this.roundState.endsAt;
+    if (this.stage.kind === 'voting' && this.voteState && !this.voteState.closed) return this.voteState.endsAt;
+    return null;
+  }
+
+  private tryRepost(): void {
+    this.repostTimer = null;
+    const endsAt = this.activeEndsAt();
+    if (!this.buried || endsAt === null) return;
+    const now = this.deps.scheduler.now();
+    if (endsAt - now <= REPOST_CUTOFF_MS) return; // too late in the phase; the next phase reposts
+    const wait = this.lastRepostAt + REPOST_GAP_MS - now;
+    if (wait > 0) {
+      this.repostTimer = this.deps.scheduler.schedule(wait, () => this.tryRepost());
+      return;
+    }
+    this.repostBoard();
+  }
+
+  private repostBoard(): void {
+    this.buried = false;
+    this.lastRepostAt = this.deps.scheduler.now();
+    this.board.repost();
+  }
+
+  private cancelRepost(): void {
+    this.repostTimer?.();
+    this.repostTimer = null;
   }
 
   private renderBoard(): Rendered {
@@ -366,26 +465,25 @@ export class GameMessages {
     return new MessageSlot(this.deps.api, this.game.channelId, this.queue, render);
   }
 
-  /** Posts a reply in the board's thread; with broadcast, it shows in the channel too. */
-  private postInThread(message: Rendered, broadcast = false): void {
+  /** Posts a reply in the game message's thread. */
+  private postInThread(message: Rendered): void {
     this.queue.enqueue(async () => {
-      const threadTs = this.board.ts;
+      const threadTs = this.header.ts;
       if (!threadTs) return;
       await this.deps.api.chat.postMessage({
         channel: this.game.channelId,
         thread_ts: threadTs,
-        ...(broadcast ? { reply_broadcast: true } : {}),
         ...message,
       });
     });
   }
 
-  /** Posts the results in the board's thread, then each vote comment from the bot that wrote it. */
+  /** Posts the results in the game message's thread, then each vote comment from the bot that wrote it. */
   private postResults(event: EventOf<'roundResults'>): void {
     const message = this.resultsOf(event);
     const answerText = new Map(event.score.answers.map((a) => [a.authorId, a.text]));
     this.queue.enqueue(async () => {
-      const ts = this.board.ts;
+      const ts = this.header.ts;
       if (!ts) return;
       await this.deps.api.chat.postMessage({ channel: this.game.channelId, thread_ts: ts, ...message });
       for (const comment of event.comments) {
@@ -431,12 +529,14 @@ export class GameMessages {
     return Math.max(0, Math.ceil((endsAt - this.deps.scheduler.now()) / 1000));
   }
 
-  /** Refreshes the countdown every 10 seconds, plus once 5 seconds before the end. */
+  /** Refreshes the countdown every 10 seconds, plus at 10 and 5 seconds before the end. */
   private scheduleTicks(endsAt: number, refresh: () => void): void {
     this.clearTicks();
     const now = this.deps.scheduler.now();
     const times = new Set<number>();
     for (let t = now + TICK_MS; t < endsAt - FINAL_TICK_MS; t += TICK_MS) times.add(t);
+    // Also when the countdown turns urgent, so that shows on time.
+    if (endsAt - HURRY_SECONDS * 1000 > now) times.add(endsAt - HURRY_SECONDS * 1000);
     if (endsAt - FINAL_TICK_MS > now) times.add(endsAt - FINAL_TICK_MS);
     for (const t of times) this.ticks.push(this.deps.scheduler.schedule(t - now, refresh));
   }

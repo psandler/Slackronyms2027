@@ -58,8 +58,8 @@ Each round runs **Letters → Answering → Voting → Results**. The next round
 ### 4.2 Answering
 
 - **The board, during answering,** shows the letters in large text, a countdown, and a **Submit answer** button. The button opens a pop-up form, so answers never appear in the channel.
-- **The form shows the time left too,** refreshed along with the board (about every 10 seconds, and at 5 seconds left). When answering ends, an open form says answers are closed.
-- **The countdown text is refreshed** about every 10 seconds, and again at 5 seconds left.
+- **The form shows the time left too,** refreshed along with the board (about every 10 seconds, and at 10 and 5 seconds left). When answering ends, an open form says answers are closed.
+- **The countdown text is refreshed** about every 10 seconds, and again at 10 and 5 seconds left. From 10 seconds left it looks urgent: "⏰ *10s left!*" instead of "⏳ *42s* left". The same goes for voting.
 - **How an answer is checked:**
   - The answer is trimmed and split on whitespace. Only pieces that contain a letter count as words, so `Tacos & Beans` is two words.
   - The word count must equal the letter count.
@@ -67,6 +67,7 @@ Each round runs **Letters → Answering → Voting → Results**. The next round
   - Answers are limited to 200 characters.
   - **No duplicates.** An answer that matches one another player already submitted this round is rejected with "Someone already wrote that one! Change at least one word." Matching ignores capitalization, punctuation and spacing. The first player to submit keeps it, so every ballot entry is different.
   - **An accepted answer is shown with every word capitalized.** The first letter of each word is made a capital; the rest stays as typed, so `nasa rocks` becomes `Nasa Rocks` and `NASA` or `McDonald's` are unchanged.
+- **No spelling help in the form.** Slack's text input has no spellcheck setting, and the app can't see the text until it's submitted, so it can't suggest anything while the player types. Any underlining comes from the player's browser or operating system. A "Did you mean …?" step after submitting would be possible, but it needs a real English dictionary and isn't planned.
 - **A rejected answer** keeps the form open and shows an error on the input that says which word failed.
 - **Players can resubmit until time runs out.** The last accepted answer counts. Its submission time is the time of that last accepted answer, which matters for the speed bonus.
 - **Only seated players can submit.**
@@ -85,10 +86,10 @@ Each round runs **Letters → Answering → Voting → Results**. The next round
 
 ### 4.4 Results
 
-- **The results replace the ballot on the board** for the pause before the next round, and are also posted in the board's thread, as a record. They list every answer with its author, the number of votes, and the points earned, broken down by type.
+- **The results replace the ballot on the board** for the pause before the next round, and are also posted in the game message's thread, as a record (section 9). They list every answer with its author, the number of votes, and the points earned, broken down by type.
 - **Results are ordered** by points, then by votes.
 - **The running scoreboard** is part of the results. While a round or vote is running, the board shows the scores on one line at the bottom, and during answering it also shows the last round's answers, authors and points, so results don't vanish when the next round starts.
-- **Vote comments.** Bots explain their votes. Once the results are out, each comment is posted as a reply in the board's thread, after that round's results, under the bot's persona name and emoji icon, naming the answer it voted for. The results say how many bots commented. Comments are never shown during voting, so they can't sway anyone. (The engine accepts a comment from any voter, but only bots leave one for now.)
+- **Vote comments.** Bots explain their votes. Once the results are out, each comment is posted as a reply in the game message's thread, after that round's results, under the bot's persona name and emoji icon, naming the answer it voted for. The results say how many bots commented. Comments are never shown during voting, so they can't sway anyone. (The engine accepts a comment from any voter, but only bots leave one for now.)
 
 ## 5. Timers
 
@@ -126,7 +127,7 @@ Worked example (4-letter round, every author voted):
 
 ## 7. End of game
 
-- After the last round, the board shows the final scoreboard with a winner announcement. The same announcement is posted in the board's thread and also sent to the channel, so people notice the game ended.
+- After the last round, the board shows the final scoreboard with a winner announcement. The same announcement is posted in the game message's thread, as a record, but not sent to the channel: the board already shows it there.
 - **The winner** is the player with the highest total.
 - **Ties produce co-winners (proposed).**
 - The game is then over, and `/acro start` can open a new lobby.
@@ -169,16 +170,30 @@ Worked example (4-letter round, every author voted):
 - **A vote gets no private confirmation;** the board's "Voted:" list shows it counted. Slack always shows private ("only visible to you") messages at the very bottom of the channel, below the board, so the game sends them only for errors, which are rare. The answer form shows the player's current answer, filled in, if they open it again.
 - **People who aren't seated can watch,** but they can't answer or vote.
 - **A failed action gets a private reply** visible only to that player (Slack calls these ephemeral messages). Shared game messages are updated in place where possible, instead of posting new ones.
-- **The game board.** The whole game is shown in one channel message, posted by `/acro start` and updated in place: the lobby, each round, each vote, the results, and the final scores. Updates don't notify anyone, and chat in the channel doesn't push the game into a pile of messages. A quiet or dedicated channel works best, since the board is the latest message there.
+- **Two messages per game.** `/acro start` posts the **game message** first, then the **game board** below it.
+  - The game message never moves. It names the host, and its thread is the game's record. At the end it says the game is over (or was stopped).
+  - The board shows the game as it is now, updated in place: the lobby, each round, each vote, the results, and the final scores. Updates don't notify anyone. Nothing is ever posted in the board's thread, so it can be deleted and posted again freely.
+- **The board stays at the bottom.** When a person posts a top-level message in the channel while a round or a vote is open, the board is posted again at the bottom:
+  - after 3 seconds with no new message, so a burst of chat moves it once;
+  - at most once every 10 seconds;
+  - not in the last 5 seconds of a round or vote. Chat then, in the lobby or in the pause between rounds instead moves the board when the next round or vote starts.
+  - Thread replies, edits, deletions and messages from apps (this one included) don't count.
+  - The new board is posted first, then the old one is deleted. Countdown updates and reposts take turns on one queue, so an update never targets the deleted board.
+  - Buttons say which game and round they belong to, not which message, so a button from an old board or an earlier round is refused ("That round is over.").
+  - The app only hears chat in channels it's a member of, so invite it to the game channel.
 - **On the board, what to do now is always last,** at the bottom where the eye lands: the Join and Start buttons, the Submit button, or the answers with their Vote buttons. Everything else sits above it: the last round's results and the scores at the top, then the round's letters, countdown and who has answered or voted.
-- **The board's thread is the game's record:** each round's results (or a note that it was skipped), the bots' vote comments, and the game-over announcement, which is also sent to the channel. The game posts nothing else in the channel.
+- **The board draws the eye without being loud.** No @-mentions, no images:
+  - A small header line at the top names the game and its host.
+  - No colors. The only way to color part of a message is a Slack attachment's side stripe, and Slack folds long attachments behind "Show more", which hid the Submit button. So the board is plain blocks.
+  - A **"👉 Your move:"** line sits just above the buttons while answering or voting, saying what to click. The Submit and Vote buttons are green.
+- **The game message's thread is the game's record:** each round's results (or a note that it was skipped), the bots' vote comments, and the game-over announcement. The game posts nothing else in the channel.
 
 **Technical design:**
 
 - **Stack:** TypeScript on Node 22+, using `@slack/bolt` in Socket Mode.
 - **Code structure:** the rules engine (`src/game/`) is pure TypeScript with no Slack imports. It takes commands (join, submit, vote, tick) and returns the new state plus events. The Slack layer (`src/slack/`) turns Slack actions into commands and events into messages. LLM bots live in `src/llm/` (no Slack imports either) and plug into the engine's `BotBrain` interface.
 - **Time and randomness are injected** (a clock, timers and a random number generator), so tests are deterministic.
-- **Configuration:** the Slack tokens come from `.env`, which is git-ignored. The Slack app is created from `slack-manifest.yaml`, as described in README.md. Bot scopes: `commands`, `chat:write`, `chat:write.public` (so the app can post in public channels without an invite), `chat:write.customize` (so bot comments appear under the persona's name and icon; without it they're posted plainly, naming the bot) and `users:read` (for display names).
+- **Configuration:** the Slack tokens come from `.env`, which is git-ignored. The Slack app is created from `slack-manifest.yaml`, as described in README.md. Bot scopes: `commands`, `chat:write`, `chat:write.public` (so the app can post in public channels without an invite), `chat:write.customize` (so bot comments appear under the persona's name and icon; without it they're posted plainly, naming the bot), `users:read` (for display names), and `channels:history` and `groups:history` (to hear chat in public and private channels, for the `message.channels` and `message.groups` events that keep the board at the bottom).
 - **Tests:**
   - Unit tests cover the rules engine (Vitest), including whole simulated games run on a fake clock.
   - Integration tests cover the Slack layer against a mocked Slack client.
@@ -194,6 +209,7 @@ Worked example (4-letter round, every author voted):
 - **Saving data across restarts:** stats and all-time leaderboards.
 - **A profanity filter.**
 - **Lobby timeout and automatic start.**
+- **A setup screen on `/acro start` (to do).** A pop-up form where the host configures the game before the lobby opens. At minimum: **add X random bots** in one go. Likely also: number of rounds, answer and vote times, and picking specific personas.
 - **The no-glued-words rule for human answers.** Bots already follow it (section 8): each word is lowercase after its first letter, with no hyphens and at most 13 letters. Applying it to people as-is would reject real words, so it needs exceptions first. Candidates:
   - `Mc` or `Mac` followed by a capitalized name: McDonald's, MacArthur.
   - A leading `O'` followed by a capitalized name: O'Brien.

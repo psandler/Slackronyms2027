@@ -17,12 +17,16 @@ export const ANSWER_VIEW = 'acro_answer_view';
 export const ANSWER_BLOCK = 'answer';
 export const ANSWER_INPUT = 'text';
 
-/** Button values carry the game id, plus a ballot id for votes, so stale buttons are caught. */
-export function encodeValue(gameId: string, arg?: string): string {
+/**
+ * Button values carry the game id, then an optional argument (a bot or ballot id), then the round
+ * for buttons that belong to one. Stale buttons are caught by game and round, never by message.
+ */
+export function encodeValue(gameId: string, arg?: string, round?: number): string {
+  if (round !== undefined) return `${gameId}|${arg ?? ''}|${round}`;
   return arg === undefined ? gameId : `${gameId}|${arg}`;
 }
 
-export function decodeValue(value: string): { gameId: string; arg: string | undefined } {
-  const bar = value.indexOf('|');
-  return bar === -1 ? { gameId: value, arg: undefined } : { gameId: value.slice(0, bar), arg: value.slice(bar + 1) };
+export function decodeValue(value: string): { gameId: string; arg: string | undefined; round: number | undefined } {
+  const [gameId = '', arg, round] = value.split('|');
+  return { gameId, arg: arg || undefined, round: round ? Number(round) : undefined };
 }

@@ -19,6 +19,8 @@ export function createFakeSlack() {
   let counter = 0;
   const posted: PostedMessage[] = [];
   const updates: PostedMessage[] = [];
+  /** Timestamps of deleted messages: updating one fails, as in Slack. */
+  const deleted: string[] = [];
   const views: ModalView[] = [];
   const viewUpdates: { view_id: string; view: ModalView }[] = [];
   /** Views the user has closed: updating one fails, as in Slack. */
@@ -32,7 +34,12 @@ export function createFakeSlack() {
         return { ts };
       }),
       update: vi.fn(async (args: PostedMessage) => {
+        if (deleted.includes(args.ts)) throw Object.assign(new Error('message_not_found'), { data: { error: 'message_not_found' } });
         updates.push(args);
+        return {};
+      }),
+      delete: vi.fn(async ({ ts }: { channel: string; ts: string }) => {
+        deleted.push(ts);
         return {};
       }),
       postEphemeral: vi.fn(async () => ({})),
@@ -67,7 +74,7 @@ export function createFakeSlack() {
     return found;
   };
 
-  return { api, posted, updates, views, viewUpdates, closedViews, current, find };
+  return { api, posted, updates, deleted, views, viewUpdates, closedViews, current, find };
 }
 
 /** Whether a message's blocks contain the text anywhere. */

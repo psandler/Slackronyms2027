@@ -61,6 +61,9 @@ describe('blocks', () => {
     expect(JSON.stringify(view)).not.toContain('initial_value');
     expect(JSON.stringify(view)).toContain('*42s* left');
     expect(view.notify_on_close).toBe(true);
+    // In the last 10 seconds, the countdown looks urgent.
+    expect(JSON.stringify(answerModal({ gameId: 'g1', round: 2, letters: ['T'], currentAnswer: undefined, maxLength: 200, secondsLeft: 10 }))).toContain('⏰ *10s left!*');
+    expect(JSON.stringify(answerModal({ gameId: 'g1', round: 2, letters: ['T'], currentAnswer: undefined, maxLength: 200, secondsLeft: 11 }))).toContain('⏳ *11s* left');
     expect(JSON.stringify(answerModal({ gameId: 'g1', round: 2, letters: ['T'], currentAnswer: undefined, maxLength: 200, secondsLeft: 0, closed: true }))).toContain('Answers are closed');
   });
 });

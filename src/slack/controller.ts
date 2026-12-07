@@ -35,7 +35,21 @@ export interface AnswerInput {
   text: string;
 }
 
+/** A message posted in a channel, as Slack's message event describes it. */
+export interface ChannelMessageInput {
+  channelId: string;
+  userId?: string | undefined;
+  ts: string;
+  /** Set on thread replies (and on a thread's parent, where it equals ts). */
+  threadTs?: string | undefined;
+  /** Set on edits, deletions, joins, bot messages and other non-chat messages. */
+  subtype?: string | undefined;
+  /** Set on messages from apps, including this one. */
+  botId?: string | undefined;
+}
+
 const GAME_OVER = 'That game is over.';
+const ROUND_OVER = 'That round is over.';
 
 /**
  * Turns Slack requests (the slash command, button clicks, the answer form) into game commands.
@@ -73,10 +87,12 @@ export class SlackController {
 
   /** Handles a button click. Returns a private reply, if any. */
   async action(input: ActionInput): Promise<string | null> {
-    const { gameId, arg } = decodeValue(input.value);
+    const { gameId, arg, round } = decodeValue(input.value);
     const game = this.deps.manager.current;
     if (!game || game.id !== gameId) return GAME_OVER;
     const { userId } = input;
+    // Round buttons are matched by game and round, so one from an earlier board can't act on this round.
+    if ((input.actionId === ACTION.answer || input.actionId === ACTION.vote) && round !== game.roundNumber) return ROUND_OVER;
 
     switch (input.actionId) {
       case ACTION.join:
@@ -115,6 +131,19 @@ export class SlackController {
     const error = errorOf(game.submitAnswer(input.userId, input.text));
     if (!error && input.viewId) this.session?.messages.forgetAnswerForm(input.viewId);
     return error;
+  }
+
+  /**
+   * Someone posted in a channel. A person's top-level message in the game's channel pushes the
+   * board up, so the game is told to repost it. Thread replies, edits, deletions and messages
+   * from apps (this one included) don't count.
+   */
+  channelMessage(input: ChannelMessageInput): void {
+    if (input.subtype || input.botId || !input.userId) return;
+    if (input.threadTs && input.threadTs !== input.ts) return;
+    const session = this.session;
+    if (!session || session.game.channelId !== input.channelId || this.deps.manager.current !== session.game) return;
+    session.messages.noteChatter();
   }
 
   /** The player closed the answer form without submitting. */
