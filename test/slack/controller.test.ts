@@ -674,4 +674,65 @@ describe('SlackController: Slack being slow or refusing', () => {
     expect(t.manager.current).toBeNull();
     await vi.waitFor(() => expect(contains(t.slack.current('ts1'), 'This game was stopped.')).toBe(true));
   });
+  it("retries deleting an old board Slack wouldn't delete, and counts one already gone as deleted", async () => {
+    const t = await answering();
+    const old = t.controller.messages!.boardTs!;
+    t.slack.api.chat.delete.mockRejectedValueOnce(slackError('ratelimited'));
+    t.chat();
+    await wait(t, 3_000);
+    expect(t.slack.deleted).toEqual([]);
+    expect(t.errors).toHaveLength(1);
+    await wait(t, 7_000); // the next countdown update tries again first
+    expect(t.slack.deleted).toEqual([old]);
+
+    const second = t.controller.messages!.boardTs!;
+    t.slack.api.chat.delete.mockRejectedValueOnce(slackError('message_not_found'));
+    t.chat();
+    await wait(t, 10_000);
+    expect(t.errors).toHaveLength(1); // not_found is fine: it's gone
+    expect(t.controller.messages!.boardTs).not.toBe(second);
+  });
+
+  it('merges reposts that pile up while Slack is slow', async () => {
+    const t = await answering();
+    t.chat();
+    await wait(t, 3_000); // first repost
+    const update = t.slack.api.chat.update.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    t.slack.api.chat.update.mockImplementationOnce(async (args) => {
+      await gate; // the 10s countdown update hangs...
+      return update(args);
+    });
+    t.scheduler.advance(7_000); // 10s
+    t.chat();
+    t.scheduler.advance(3_000); // 13s: a repost queues behind the stuck update
+    t.chat();
+    t.scheduler.advance(10_000); // 23s: another one would queue
+    release();
+    await t.settle();
+    expect(t.slack.deleted).toHaveLength(2); // the first move, then one more, not two
+    expect(t.errors).toEqual([]);
+  });
+
+  it("doesn't let a slow results thread hold up the board", async () => {
+    const t = await answering();
+    t.controller.submitAnswer({ userId: HOST, privateMetadata: t.answerMeta(), text: t.validAnswer() });
+    await wait(t, 0); // voting
+    const own = t.game().ownBallotId(HOST)!;
+    await t.click(ACTION.vote, HOST, ['r1-1', 'r1-2', 'r1-3'].find((id) => id !== own)!);
+    const post = t.slack.api.chat.postMessage.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    t.slack.api.chat.postMessage.mockImplementation(async (args) => {
+      if (args.thread_ts) await gate; // Slack is slow with the thread
+      return post(args);
+    });
+    t.scheduler.advance(0); // the bots vote; results go to the thread
+    t.scheduler.advance(10_000); // round 2 starts
+    await vi.waitFor(() => expect(contains(t.board(), 'Round 2 of 3')).toBe(true));
+    release();
+    await t.settle();
+    expect(t.slack.find('Round 1 results').thread_ts).toBe('ts1');
+  });
 });
