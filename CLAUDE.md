@@ -34,7 +34,7 @@ Run `npm run typecheck` and `npm test` after every change.
 - `src/game/`: the rules engine. Pure TypeScript with **no Slack imports**. Clock, timers and random number generator are injected so tests are deterministic.
 - `src/slack/`: the Bolt handlers and Block Kit rendering. A thin layer that turns Slack actions into game commands and game events into Slack messages.
 - `src/llm/`: LLM bots (OpenAI-compatible client, prompts, `LlmBrain`). No Slack imports. Plugs into the engine's `BotBrain` interface; any failure falls back to the word list.
-- `scripts/`: LLM experiments, not part of the app (`npm run bench:llm`, `npm run llm:prompts`, `npm run llm:game`).
+- `scripts/`: LLM experiments, not part of the app (`npm run bench:llm`, `npm run llm:prompts`, `npm run llm:game`, `npm run llm:votes`).
 - `src/config.ts`: loads environment variables. `src/index.ts`: the entry point.
 - `test/`: Vitest tests. Use unit tests for the engine, including whole simulated games on a fake clock, and a mocked Slack client for the Slack layer.
 - ESM with `NodeNext` resolution, so relative imports use the `.js` extension (`./config.js`).

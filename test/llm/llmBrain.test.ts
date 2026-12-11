@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { findPersona } from '../../src/game/personas.js';
 import { seededRandom } from '../../src/game/random.js';
 import type { ChatClient, ChatOptions } from '../../src/llm/client.js';
-import { LlmBrain } from '../../src/llm/llmBrain.js';
+import { LlmBrain, VOTE_TEMPERATURE } from '../../src/llm/llmBrain.js';
 import { answerPattern, cleanComment, isCleanBotAnswer } from '../../src/llm/prompts.js';
 
 describe('bot answer rules', () => {
@@ -36,7 +36,7 @@ describe('bot answer rules', () => {
 });
 
 /** A fake chat server: replies are queued per kind of request. */
-function fakeClient(replies: { drafts?: string[]; judge?: number; vote?: { choice: number; reason: string } }) {
+function fakeClient(replies: { drafts?: string[]; judge?: number; vote?: { thoughts?: string; choice: number; comment: string } }) {
   const calls: { system: string; user: string; options: ChatOptions | undefined }[] = [];
   const client: ChatClient = {
     async chat(_model, system, user, options) {
@@ -44,7 +44,7 @@ function fakeClient(replies: { drafts?: string[]; judge?: number; vote?: { choic
       const props = (options?.schema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {};
       let content: string;
       if ('answers' in props) content = JSON.stringify({ answers: replies.drafts ?? [] });
-      else if ('reason' in props) content = JSON.stringify(replies.vote);
+      else if ('comment' in props) content = JSON.stringify(replies.vote);
       else content = JSON.stringify({ choice: replies.judge ?? 1 });
       return { content, wallMs: 1, tokensPerSec: undefined };
     },
@@ -55,7 +55,7 @@ function fakeClient(replies: { drafts?: string[]; judge?: number; vote?: { choic
 const ballotLetters = ['B', 'U', 'E', 'I'];
 
 describe('LlmBrain', () => {
-  it('writes drafts in the persona’s style, drops unclean ones, and puts the one it judges funniest first', async () => {
+  it('writes drafts in the persona’s style, drops unclean ones, and puts the one it judges best first', async () => {
     const { client, calls } = fakeClient({
       drafts: ['Bears Use Eucalyptus Ice', 'BearsUse Evil Inventions Ice', 'Bold Ursus Eats Ice!', 'nope'],
       judge: 2,
@@ -84,7 +84,7 @@ describe('LlmBrain', () => {
       { id: 'r1-2', text: 'Babies Use Excuse Ice!' },
       { id: 'r1-3', text: 'Bold Ursus Eats Ice!' },
     ];
-    const { client, calls } = fakeClient({ vote: { choice: 3, reason: ' HOLY COW, WHAT A PLAY! ' } });
+    const { client, calls } = fakeClient({ vote: { thoughts: 'All complete; 3 is best.', choice: 3, comment: ' HOLY COW, WHAT A PLAY! ' } });
     const brain = new LlmBrain({ client, model: 'm', random: seededRandom(4) });
     const decision = await brain.vote({ botId: 'b', persona: findPersona('sports'), letters: ballotLetters, ballot });
 
@@ -93,8 +93,29 @@ describe('LlmBrain', () => {
     expect(calls[0]!.system).toContain('excitable sports commentator');
   });
 
+  it('judges by the same idea of a good answer the players write to, reasoning before it picks', async () => {
+    const ballot = [{ id: 'r1-1', text: 'Bears Use Eucalyptus Ice' }];
+    const { client, calls } = fakeClient({ vote: { thoughts: 'Only one.', choice: 1, comment: 'Fine.' } });
+    const brain = new LlmBrain({ client, model: 'm', random: seededRandom(4) });
+    await brain.vote({ botId: 'b', persona: findPersona('punster'), letters: ballotLetters, ballot });
+    await brain.answer({ botId: 'b', persona: undefined, letters: ballotLetters }).catch(() => undefined);
+
+    const [vote, draft] = calls;
+    // The vote's system prompt carries the player's definition of a good answer, word for word.
+    const definition = draft!.system.split('\n').filter((l) => /^\d\. /.test(l));
+    expect(definition.length).toBeGreaterThan(0);
+    for (const rule of definition) expect(vote!.system).toContain(rule);
+    // The persona only gives the comment its voice; it doesn't set the taste.
+    expect(vote!.system).toMatch(/not the one that suits your own taste/);
+    expect(vote!.system).toContain("comment on your pick in character: you are a pun lover who can't resist wordplay");
+    // "thoughts" comes before "choice", so the model judges before it commits.
+    const props = Object.keys((vote!.options!.schema as { properties: object }).properties);
+    expect(props).toEqual(['thoughts', 'choice', 'comment']);
+    expect(vote!.options!.temperature).toBe(VOTE_TEMPERATURE);
+  });
+
   it('throws on a vote outside the ballot', async () => {
-    const brain = new LlmBrain({ client: fakeClient({ vote: { choice: 9, reason: 'x' } }).client, model: 'm', random: seededRandom(4) });
+    const brain = new LlmBrain({ client: fakeClient({ vote: { choice: 9, comment: 'x' } }).client, model: 'm', random: seededRandom(4) });
     await expect(
       brain.vote({ botId: 'b', persona: undefined, letters: ballotLetters, ballot: [{ id: 'r1-1', text: 'Bears Use Eucalyptus Ice' }] }),
     ).rejects.toThrow(/Unusable vote/);

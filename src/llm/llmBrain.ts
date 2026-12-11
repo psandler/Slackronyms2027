@@ -1,20 +1,24 @@
 import type { AnswerRequest, BotBrain, VoteDecision, VoteRequest } from '../game/bots.js';
 import { shuffle, type Random } from '../game/random.js';
 import { parseJson, type ChatClient } from './client.js';
-import { answerPattern, cleanComment, isCleanBotAnswer, playerSystem, showLetters, voterSystem } from './prompts.js';
+import { answerPattern, cleanComment, isCleanBotAnswer, playerSystem, showLetters, voteRequest, voterSystem } from './prompts.js';
+
+/** Low, so the pick is a judgement more than a coin toss; the comment still gets some flavor. */
+export const VOTE_TEMPERATURE = 0.3;
 
 export interface LlmBrainOptions {
   client: ChatClient;
   model: string;
   random: Random;
-  /** Drafts per answer; the bot then picks its funniest. */
+  /** Drafts per answer; the bot then picks its best. */
   drafts?: number;
 }
 
 /**
  * A bot brain backed by a local LLM. Answers are "best of N": the bot writes several drafts in
  * its persona's style (with each word's first letter enforced), drops any that aren't clean,
- * and picks its funniest. Votes come with a short in-character reason.
+ * and picks its best. Votes are judged fairly by the same idea of a good answer, with a short
+ * comment in the persona's voice.
  * Any failure throws; the BotDriver then falls back to the word list.
  */
 export class LlmBrain implements BotBrain {
@@ -54,7 +58,7 @@ export class LlmBrain implements BotBrain {
     const order = shuffle(this.options.random, clean);
     const choice = await this.pickNumber(
       system,
-      `Letters: ${showLetters(letters)}\nYour drafts:\n${numbered(order)}\nWhich draft is funniest? Reply as JSON.`,
+      `Letters: ${showLetters(letters)}\nYour drafts:\n${numbered(order)}\nWhich draft is best? Reply as JSON.`,
       order.length,
       signal,
     );
@@ -66,24 +70,27 @@ export class LlmBrain implements BotBrain {
   async vote({ persona, letters, ballot, signal }: VoteRequest): Promise<VoteDecision> {
     // Each bot sees its own order, so a model's lean toward the first entry evens out.
     const order = shuffle(this.options.random, ballot);
+    // Property order matters: the model writes "thoughts" first, so it judges before it picks.
     const schema = {
       type: 'object',
       properties: {
+        thoughts: { type: 'string', maxLength: 400 },
         choice: { type: 'integer', enum: order.map((_, i) => i + 1) },
-        reason: { type: 'string', maxLength: 300 },
+        comment: { type: 'string', maxLength: 300 },
       },
-      required: ['choice', 'reason'],
+      required: ['thoughts', 'choice', 'comment'],
       additionalProperties: false,
     };
-    const reply = await this.chat(
-      voterSystem(persona),
-      `Letters: ${showLetters(letters)}\nAnswers:\n${numbered(order.map((b) => b.text))}\nVote for the one you find funniest, and give a reason in character, in one sentence of at most 20 words. Reply as JSON.`,
-      { schema, temperature: 0.7, maxTokens: 200, ...(signal ? { signal } : {}) },
-    );
-    const parsed = parseJson<{ choice?: unknown; reason?: unknown }>(reply);
+    const reply = await this.chat(voterSystem(persona), voteRequest(letters, numbered(order.map((b) => b.text))), {
+      schema,
+      temperature: VOTE_TEMPERATURE,
+      maxTokens: 400,
+      ...(signal ? { signal } : {}),
+    });
+    const parsed = parseJson<{ choice?: unknown; comment?: unknown }>(reply);
     const picked = typeof parsed?.choice === 'number' ? order[parsed.choice - 1] : undefined;
     if (!picked) throw new Error(`Unusable vote: ${reply.slice(0, 200)}`);
-    const comment = typeof parsed?.reason === 'string' ? cleanComment(parsed.reason) : '';
+    const comment = typeof parsed?.comment === 'string' ? cleanComment(parsed.comment) : '';
     return comment ? { ballotId: picked.id, comment } : { ballotId: picked.id };
   }
 

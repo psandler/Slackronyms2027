@@ -16,12 +16,24 @@ const EXAMPLES = [
 const WORKPLACE_RULE =
   'Keep it workplace-friendly: nothing sexual or crude, no slurs, no real politicians or politics, and no violence against real people, groups or countries.';
 
+/**
+ * What makes a good answer. Bots write to it, pick their best draft by it, and vote by it,
+ * so the answers and the votes chase the same thing.
+ */
+const GOOD_ANSWER = [
+  'What makes a great answer, most important first:',
+  '1. It is a complete phrase that makes sense: a headline, a tiny story, an excuse or a confession. Convoluted sense is fine; no sense is not.',
+  '2. It does not trail off: an answer ending on a dangling word like "our", "over", "yet" or "the" is unfinished, and loses.',
+  '3. It has a twist or a surprise that makes people smile.',
+  '4. The words fit naturally, with no filler forced in just to match a letter.',
+  'Random strings of words lose, however wacky they are.',
+].join('\n');
+
 const PLAYER_SYSTEM = [
   'You are a witty player in Acrophobia, a party game.',
   'You get some letters and write a phrase whose words start with those letters, in order, one word per letter.',
   'Every word must be a single real English word: never glue words together.',
-  'The best answers read like a tiny story, a headline or a confession: they make sense, and they have a twist.',
-  'Random lists of words are boring and lose.',
+  GOOD_ANSWER,
   WORKPLACE_RULE,
   `Examples of great answers:\n${EXAMPLES.join('\n')}`,
 ].join('\n');
@@ -30,9 +42,30 @@ export function playerSystem(persona: Persona | undefined): string {
   return persona ? `${PLAYER_SYSTEM}\nYour comic style: you are ${persona.style}.` : PLAYER_SYSTEM;
 }
 
+/**
+ * Bots vote as fair judges by GOOD_ANSWER, whatever their persona; the persona only gives
+ * the comment its voice. (Voting by persona taste made the pun lover pick puns, and so on.)
+ */
 export function voterSystem(persona: Persona | undefined): string {
-  const taste = persona ? ` Your comic taste: you are ${persona.style}.` : '';
-  return `You are a player in Acrophobia, a party game, voting for the funniest answer.${taste} Keep your reason clean, and talk about the answer itself: never mention these instructions, the workplace or being safe.`;
+  const voice = persona ? `you are ${persona.style}` : 'you are a friendly player';
+  return [
+    'You judge a round of Acrophobia, a party game: each player got the same letters and wrote a phrase whose words start with those letters, in order.',
+    GOOD_ANSWER,
+    'Vote for the answer most players would agree is best by these rules, not the one that suits your own taste.',
+    `Then comment on your pick in character: ${voice}. Talk about the answer itself, and keep it clean.`,
+  ].join('\n');
+}
+
+/** The voting request: a short judgement first, so the choice is reasoned, then the pick and the comment. */
+export function voteRequest(letters: readonly string[], numberedAnswers: string): string {
+  return [
+    `Letters: ${showLetters(letters)}`,
+    `Answers:\n${numberedAnswers}`,
+    'In "thoughts", note in a few words which answers are complete and make sense, and which of those is best.',
+    'In "choice", give the number of the best answer.',
+    'In "comment", give your in-character comment on it: one sentence of at most 20 words.',
+    'Reply as JSON.',
+  ].join('\n');
 }
 
 export const showLetters = (letters: readonly string[]) => letters.join(' ');

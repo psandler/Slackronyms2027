@@ -1,0 +1,67 @@
+{
+  "_about": "Real ballots for npm run llm:votes. author is the persona id that wrote the answer (that bot never sees its own). ranking is Phil's best answers, best first.",
+  "ballots": [
+    {
+      "letters": "E L R E Y",
+      "answers": [
+        { "text": "Elves' Laughter Resonated Eerily Yet", "author": "drama" },
+        { "text": "Eavesdroppers Lied Regarding Evil Yachts", "author": "tinfoil" },
+        { "text": "Every Last Rose Eagerly Yawns", "author": "punster" },
+        { "text": "Electric Lizards Run Every Yard", "author": "gremlin" },
+        { "text": "Extra Large Rye Eaten Yesterday", "author": "foodie" },
+        { "text": "Elderly Ladies Really Enjoy Yoga", "author": "granny" },
+        { "text": "Eagles Leap Right Every Year", "author": "sports" },
+        { "text": "Error Left Right End Yielding", "author": "deadpan" }
+      ],
+      "ranking": [
+        "Extra Large Rye Eaten Yesterday",
+        "Elderly Ladies Really Enjoy Yoga",
+        "Eavesdroppers Lied Regarding Evil Yachts",
+        "Electric Lizards Run Every Yard",
+        "Eagles Leap Right Every Year"
+      ],
+      "rankingNote": "Claude's guess at Phil's top 5, not yet confirmed"
+    },
+    {
+      "letters": "G U C L",
+      "answers": [
+        { "text": "Giant Unicorns Climb Ladders", "author": "punster" },
+        { "text": "Gun Users Can't Lose!", "author": "tinfoil" },
+        { "text": "Grandma Unlocked Car Light", "author": "sports" },
+        { "text": "Ghosts Uncorked Curled Lips", "author": "drama" },
+        { "text": "Glorious Uncle Chews Licorice", "author": "granny" },
+        { "text": "Gummy Unicorn Climb Limit", "author": "gremlin" },
+        { "text": "Guilty Under Certain Legal", "author": "deadpan" },
+        { "text": "Guacamole Used Cold Lids", "author": "foodie" }
+      ],
+      "ranking": [
+        "Giant Unicorns Climb Ladders",
+        "Glorious Uncle Chews Licorice",
+        "Grandma Unlocked Car Light",
+        "Gun Users Can't Lose!",
+        "Ghosts Uncorked Curled Lips"
+      ],
+      "rankingNote": "Claude's guess at Phil's top 5, not yet confirmed"
+    },
+    {
+      "letters": "F E O",
+      "answers": [
+        { "text": "Fear Eroded Our", "author": "sports" },
+        { "text": "Farmer Explains Owls", "author": "granny" },
+        { "text": "Feeling Extremely Overworked", "author": "deadpan" },
+        { "text": "Feds Expect Our", "author": "tinfoil" },
+        { "text": "Fear Ends Our", "author": "drama" },
+        { "text": "Fog Evaporates Over", "author": "punster" },
+        { "text": "Food Eaten Overtime", "author": "foodie" },
+        { "text": "Foolish Elves Organize", "author": "gremlin" }
+      ],
+      "ranking": [
+        "Feeling Extremely Overworked",
+        "Farmer Explains Owls",
+        "Foolish Elves Organize",
+        "Food Eaten Overtime"
+      ],
+      "rankingNote": "Claude's guess at Phil's top 4 (the rest are unfinished phrases), not yet confirmed"
+    }
+  ]
+}

@@ -30,7 +30,7 @@ To try it alone: click **Join**, add two bots from the **Add a bot** menu, then 
 
 Bots are funnier with a local LLM. Each bot has a persona, writes 5 drafts and picks its best, and explains its vote in the game's thread. Without an LLM, bots use a word list.
 
-1. Run an OpenAI-compatible server. LM Studio works: download a model, then start its server (`lms server start`, at `http://localhost:1234/v1`). Qwen3.5 9B tested best on an 8 GB GPU; compare models with `npm run bench:llm` and prompt styles with `npm run llm:prompts`.
+1. Run an OpenAI-compatible server. LM Studio works: download a model, then start its server (`lms server start`, at `http://localhost:1234/v1`). Qwen3.5 9B tested best on an 8 GB GPU; compare models with `npm run bench:llm`, prompt styles with `npm run llm:prompts`, and bot voting against your own ranking with `npm run llm:votes`.
 2. Add `LLM_BASE_URL`, `LLM_MODEL` and `LLM_NO_THINK` to `.env` (see `.env.example`). Set `LLM_NO_THINK=true` for models that think by default, such as Qwen3.5.
 3. For bot comments under each persona's own name and icon, the app needs the `chat:write.customize` scope. If you created the app before it was in the manifest: in the app's settings, open **App Manifest**, paste the current [slack-manifest.yaml](slack-manifest.yaml), save, then reinstall the app (**Install App → Reinstall**). Without it, comments are still posted, just under the app's name.
 
@@ -46,7 +46,7 @@ npm test
 - `src/game/`: the rules engine, with no Slack code.
 - `src/slack/`: Block Kit messages and the handlers that connect Slack to the engine.
 - `src/llm/`: LLM bots: the model client, prompts and the bot brain.
-- `scripts/`: LLM experiments (`npm run bench:llm`, `npm run llm:prompts`, `npm run llm:game`).
+- `scripts/`: LLM experiments (`npm run bench:llm`, `npm run llm:prompts`, `npm run llm:game`, `npm run llm:votes`).
 
 ## Credits
 
